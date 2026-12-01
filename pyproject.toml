@@ -10,7 +10,7 @@ packages = [
 
 [tool.poetry.dependencies]
 python = ">=3.12,<4.0"
-uvicorn = { version = "^0.38.0", extras = ["standard"] }
+uvicorn = { version = ">=0.38,<0.56", extras = ["standard"] }
 fastmcp = "^4.0.10"
 mcp = "^2.2.0"
 httpx2 = "^2.5.0"
