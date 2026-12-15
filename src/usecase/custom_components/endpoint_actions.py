@@ -1,5 +1,5 @@
 import logging
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastmcp import Context, FastMCP
 from pydantic import Field
@@ -40,7 +40,7 @@ async def isolate_endpoint(
         ),
     ],
     comment: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description="Reason for isolating the endpoint, e.g. 'Suspected compromise - isolating for investigation'",
             default=None,
@@ -100,7 +100,7 @@ async def unisolate_endpoint(
         ),
     ],
     comment: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description="Reason for unisolating the endpoint, e.g. 'Investigation complete - endpoint cleared'",
             default=None,

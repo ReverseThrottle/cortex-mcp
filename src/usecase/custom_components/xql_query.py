@@ -2,7 +2,7 @@ import asyncio
 import gzip
 import json
 import logging
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastmcp import Context, FastMCP
 from pydantic import Field
@@ -63,7 +63,7 @@ async def run_xql_query(
         ),
     ],
     timeframe: Annotated[
-        Optional[dict],
+        dict | None,
         Field(
             description=(
                 "Optional timeframe for the query. relativeTime is a duration in milliseconds, not a name. "
