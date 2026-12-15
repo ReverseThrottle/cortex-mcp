@@ -1,7 +1,7 @@
 import io
 import logging
 import posixpath
-from typing import Any, Literal, Optional, overload
+from typing import Any, Literal, overload
 
 from fastmcp import Context
 
@@ -44,14 +44,14 @@ class Fetcher:
         self,
         path: str,
         method: str = ...,
-        data: Optional[dict | str] = ...,
-        headers: Optional[dict] = ...,
+        data: dict | str | None = ...,
+        headers: dict | None = ...,
         omit_papi_prefix: bool = ...,
         *,
         stream: Literal[True],
-        files: Optional[dict] = ...,
+        files: dict | None = ...,
         raw: Literal[False] = ...,
-        timeout: Optional[float] = ...,
+        timeout: float | None = ...,
     ) -> io.BytesIO: ...
 
     @overload
@@ -59,14 +59,14 @@ class Fetcher:
         self,
         path: str,
         method: str = ...,
-        data: Optional[dict | str] = ...,
-        headers: Optional[dict] = ...,
+        data: dict | str | None = ...,
+        headers: dict | None = ...,
         omit_papi_prefix: bool = ...,
         *,
         stream: Literal[False] = ...,
-        files: Optional[dict] = ...,
+        files: dict | None = ...,
         raw: Literal[True],
-        timeout: Optional[float] = ...,
+        timeout: float | None = ...,
     ) -> bytes: ...
 
     @overload
@@ -74,26 +74,26 @@ class Fetcher:
         self,
         path: str,
         method: str = ...,
-        data: Optional[dict | str] = ...,
-        headers: Optional[dict] = ...,
+        data: dict | str | None = ...,
+        headers: dict | None = ...,
         omit_papi_prefix: bool = ...,
         stream: Literal[False] = ...,
-        files: Optional[dict] = ...,
+        files: dict | None = ...,
         raw: Literal[False] = ...,
-        timeout: Optional[float] = ...,
+        timeout: float | None = ...,
     ) -> dict[str, Any]: ...
 
     async def send_request(
         self,
         path: str,
         method: str = "POST",
-        data: Optional[dict | str] = None,
-        headers: Optional[dict] = None,
+        data: dict | str | None = None,
+        headers: dict | None = None,
         omit_papi_prefix: bool = False,
         stream: bool = False,
-        files: Optional[dict] = None,
+        files: dict | None = None,
         raw: bool = False,
-        timeout: Optional[float] = None,
+        timeout: float | None = None,
     ) -> dict[str, Any] | io.BytesIO | bytes:
         """
         Send an HTTP request to the public API.

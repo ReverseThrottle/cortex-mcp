@@ -1,7 +1,7 @@
 import base64
 import binascii
 import logging
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal
 
 from fastmcp import Context, FastMCP
 from pydantic import Field
@@ -134,7 +134,7 @@ async def post_network_interface(
     ] = "",
     gateway: Annotated[str, Field(description="Optional default gateway.", default="")] = "",
     dns: Annotated[
-        Optional[list[str]],
+        list[str] | None,
         Field(description="DNS servers, at most 8.", default=None),
     ] = None,
     is_admin: Annotated[
@@ -200,12 +200,12 @@ async def post_network_proxy(
     ],
     host: Annotated[str, Field(description="Proxy host. Required when proxy_type is set.", default="")] = "",
     port: Annotated[
-        Optional[int],
+        int | None,
         Field(description="Proxy port from 1 to 65535. Required when proxy_type is set.", default=None),
     ] = None,
     user: Annotated[str, Field(description="Proxy username.", default="")] = "",
     pwd: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description="Password tristate: omit to keep the stored password, empty string to clear it, or a value to set it.",
             default=None,
