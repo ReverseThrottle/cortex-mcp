@@ -2,7 +2,7 @@
 
 A community-built [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for the [Palo Alto Networks Cortex](https://docs-cortex.paloaltonetworks.com/) platform. It exposes Cortex XSIAM / XDR data — cases, issues, endpoints, assets, vulnerabilities, and XQL queries — as MCP tools that any MCP-compatible AI assistant (Claude, Cursor, etc.) can call directly.
 
-> **License:** Palo Alto Networks Cortex Communication Python Files License 1.0 — see [LICENSE](LICENSE).
+> **License:** MIT + NO CLAUDE License (MITNC-1.0) — see [LICENSE](LICENSE).
 
 ---
 

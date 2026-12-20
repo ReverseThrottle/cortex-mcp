@@ -1,4 +1,5 @@
 [tool.poetry]
+license = "LicenseRef-MITNC-1.0"
 name = "CortexMCP"
 version = "2.0.0"
 description = ""
