@@ -1003,28 +1003,40 @@ checks, and pull request process. Participation is governed by our
 
 ```
 cortex-mcp/
-├── Dockerfile
-├── pyproject.toml
 ├── .env.example                        # Config template — copy to .env
-└── src/
-    ├── main.py                         # Async entry point
-    ├── cli.py                          # CLI (start / update / version)
-    ├── version.py
-    ├── config/
-    │   └── config.py                   # Pydantic settings (env vars)
-    ├── entities/                       # Data models, exceptions, LLM hints
-    ├── pkg/                            # HTTP client, logging, utilities
-    ├── service/cortex_mcp/
-    │   └── server.py                   # FastMCP server factory + lifespan
-    └── usecase/
-        ├── base_module.py              # BaseModule ABC
-        ├── module_util.py              # Auto-discovery of modules
-        ├── fetcher.py                  # Authenticated PAPI request helper
-        ├── builtin_components/         # Bundled read tools (cases, issues, …)
-        │   └── openapi/                # OpenAPI specs for built-in tools
-        ├── custom_components/          # YOUR custom tools go here
-        │   └── openapi/                # OpenAPI specs for custom tools
-        └── remote_components/          # Cortex-managed tools (updated via CLI)
+├── .github/                            # CI workflows, issue/PR templates, Dependabot
+├── .gitignore
+├── CODE_OF_CONDUCT.md
+├── CONTRIBUTING.md
+├── Dockerfile
+├── LICENSE                             # MIT + NO CLAUDE License (MITNC-1.0)
+├── README.md
+├── fly.toml                            # Fly.io deployment config
+├── poetry.lock
+├── pyproject.toml
+├── scripts/                            # Local dev scripts (verify mirrors CI)
+├── src/
+│   ├── README.md                       # CLI documentation
+│   ├── __init__.py
+│   ├── main.py                         # Async entry point
+│   ├── cli.py                          # CLI (start / update / version)
+│   ├── version.py
+│   ├── config/
+│   │   └── config.py                   # Pydantic settings (env vars)
+│   ├── entities/                       # Data models, exceptions, LLM hints
+│   ├── pkg/                            # HTTP client, logging, utilities
+│   ├── service/cortex_mcp/
+│   │   └── server.py                   # FastMCP server factory + lifespan
+│   └── usecase/
+│       ├── base_module.py              # BaseModule ABC
+│       ├── module_util.py              # Auto-discovery of modules
+│       ├── fetcher.py                  # Authenticated PAPI request helper
+│       ├── builtin_components/         # Bundled read tools (cases, issues, …)
+│       │   └── openapi/                # OpenAPI specs for built-in tools
+│       ├── custom_components/          # YOUR custom tools go here
+│       │   └── openapi/                # OpenAPI specs for custom tools
+│       └── remote_components/          # Cortex-managed tools (updated via CLI)
+└── tests/                              # Pytest modules (unit tests and drift guards)
 ```
 
 ---
