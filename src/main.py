@@ -27,11 +27,15 @@ from pkg.portkey_session import PortkeySessionAdapter
 from pkg.protocol_header import ModernProtocolHeaderMiddleware
 from pkg.response_envelope import ResponseEnvelopeMiddleware
 from pkg.setup_logging import setup_logging
-from pkg.startup_checks import check_tool_controls, check_write_confirmation
+from pkg.startup_checks import (
+    check_http_transport_security,
+    check_tool_controls,
+    check_write_confirmation,
+)
 from pkg.tool_classification import catalog_tool_enabled, side_effect_from_route
 from pkg.tool_presentation import annotate_openapi_component
 from pkg.tool_rate_limit import ToolCallRateLimitMiddleware
-from pkg.util import bundle_openapi_from_folders, get_papi_url
+from pkg.util import bundle_openapi_from_folders, csv_list, get_papi_url
 from pkg.write_confirmation import WriteConfirmationMiddleware
 from service.cortex_mcp.server import create_mcp_server
 from usecase.builtin_components.content_exports import BINARY_EXPORT_OPERATION_IDS
@@ -69,10 +73,6 @@ async def shutdown(sig: signal.Signals, loop: asyncio.AbstractEventLoop):
 
     logger.info("Stopping the event loop")
     loop.stop()
-
-
-def csv_list(value: str) -> list[str]:
-    return [part.strip() for part in value.split(",") if part.strip()]
 
 
 def streamable_http_middleware(path: str, auth_token: str = "") -> list[Middleware]:
@@ -138,14 +138,10 @@ async def async_main(transport: str):
     api_key = config.papi_auth_header_key
     api_key_id = config.papi_auth_id_key
     papi_url = config.papi_url_env_key
-    auth_token = config.mcp_auth_token
-
-    if transport != "stdio" and not auth_token:
-        logger.warning(
-            "MCP_AUTH_TOKEN is not set — this server is reachable over the network " "with no client authentication."
-        )
+    auth_token = config.mcp_auth_token.strip()
 
     selected = resolve_transport(transport)
+    check_http_transport_security(config, selected)
     check_write_confirmation(config, selected)
     check_tool_controls(config)
 
@@ -160,7 +156,6 @@ async def async_main(transport: str):
     # standalone GET SSE stream. PortkeySessionAdapter, in front of that
     # endpoint, stores Mcp-Session-Id for Portkey. Hosts default to loopback
     # so an Origin that matches a foreign Host is not treated as same-origin.
-    # The Docker image widens MCP_ALLOWED_HOSTS.
     await mcp.run_http_async(
         transport="streamable-http",
         host=config.mcp_host,

@@ -154,8 +154,9 @@ All configuration is via environment variables (or a `.env` file in the project 
 | `MCP_HOST` | `127.0.0.1` | Bind host (HTTP mode only). A local process stays on loopback. The Docker image sets `MCP_HOST=0.0.0.0` so a published port reaches the process. |
 | `MCP_PORT` | `8080` | Listen port (HTTP mode only) |
 | `MCP_PATH` | `/api/v1/stream/mcp` | URL path (HTTP mode only) |
-| `MCP_AUTH_TOKEN` | unset | Bearer token required from clients in HTTP mode (`Authorization: Bearer <token>`). Unauthenticated when unset — only safe for local/stdio use. |
-| `MCP_ALLOWED_HOSTS` | `127.0.0.1,localhost,::1` | Comma-separated Host allowlist. Loopback is the default so an Origin that repeats a foreign Host is rejected. The Docker image sets `*` so a proxy hostname is accepted. |
+| `MCP_AUTH_TOKEN` | unset | Bearer token required from clients in HTTP mode (`Authorization: Bearer <token>`). Required when `MCP_TRANSPORT=streamable-http` unless `MCP_ALLOW_UNAUTHENTICATED_HTTP=true`. |
+| `MCP_ALLOW_UNAUTHENTICATED_HTTP` | `false` | When `true`, permits `streamable-http` startup without `MCP_AUTH_TOKEN`, but only if `MCP_ALLOWED_HOSTS` lists explicit non-wildcard hostnames (no `*`, `?`, or empty list). |
+| `MCP_ALLOWED_HOSTS` | `127.0.0.1,localhost,::1` | Comma-separated Host allowlist. Loopback is the default so an Origin that repeats a foreign Host is rejected. Set explicit service hostnames/FQDNs for container or reverse-proxy deployments. |
 | `MCP_ALLOWED_ORIGINS` | unset | Comma-separated browser origins. A missing Origin is allowed. A present Origin that is not on this list, and is not the same origin or loopback, is rejected with 403. |
 
 ### Optional — feature flags
@@ -217,7 +218,10 @@ These settings stay on the server. They are not tool parameters, and the MCP bea
 
 Every tool has one class (`read`, `action`, `write`, or `secret`) or none, in which case it fails closed. The class decides which tools register, which annotations clients see, and whether the server can ask for confirmation. These controls are layers. None is a security boundary on its own.
 
-**Upgrading.** The deprecated `MCP_ELICITATION_ENABLED=true` now resolves to `require`, which stops startup on `streamable-http`. A deployment that sets it must change its environment to `MCP_WRITE_CONFIRMATION=client` (or `elicit`) at or before upgrading.
+**Upgrading.**
+- `MCP_TRANSPORT=streamable-http` now refuses startup when `MCP_AUTH_TOKEN` is unset or whitespace-only, unless `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is explicitly set with concrete non-wildcard `MCP_ALLOWED_HOSTS`.
+- The Docker image no longer sets `MCP_ALLOWED_HOSTS=*`. Container, Fly.io, and reverse-proxy deployments reached via a non-loopback `Host` header must set `MCP_ALLOWED_HOSTS` to their service hostname/FQDN.
+- The deprecated `MCP_ELICITATION_ENABLED=true` now resolves to `require`, which stops startup on `streamable-http`. A deployment that sets it must change its environment to `MCP_WRITE_CONFIRMATION=client` (or `elicit`) at or before upgrading.
 
 1. **API key role.** The Cortex API key's role is the real limit. Give it the least privilege the deployment needs. The flags and annotations below are best-effort.
 2. **Registration.** `read` tools always register. `action` and `write` tools need `MCP_WRITE_TOOLS_ENABLED=true`. `secret` tools also need `MCP_SECRET_TOOLS_ENABLED=true`. `isolate_endpoint` and `unisolate_endpoint` register on `MCP_ISOLATE_ENDPOINT_TOOL_ENABLED=true` alone, independent of `MCP_WRITE_TOOLS_ENABLED`; `MCP_TOOLS_ALLOW` does not enable them and `MCP_TOOLS_DENY` removes them. A catalog tool with no class needs the write flag and is never lifted by the allow list.
@@ -292,14 +296,13 @@ http://<host>:<port>/api/v1/stream/mcp
 
 Configure your AI client to connect to that URL using the HTTP MCP transport.
 
-If `MCP_AUTH_TOKEN` is set, clients must send `Authorization: Bearer <token>` on every
-request, or they get `401`. Set this for any deployment reachable over a network.
-That bearer token authenticates the MCP client to this server. It is not forwarded
+`MCP_AUTH_TOKEN` is required when `MCP_TRANSPORT=streamable-http` (unless `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is set with explicit non-wildcard `MCP_ALLOWED_HOSTS`). Clients must send `Authorization: Bearer <token>` on every
+request, or they get `401`. That bearer token authenticates the MCP client to this server. It is not forwarded
 to Cortex. Tenant API credentials stay in the server environment.
 
 `streamable-http` is the remote transport. The MCP handler is stateless: it does not mint an `Mcp-Session-Id`, and there is no standalone GET event stream. An adapter in front of that endpoint accepts `initialize` and Portkey's `session.initialize` (empty or omitted params included), defaults a missing `protocolVersion`, and stores an `Mcp-Session-Id`. Later requests must send that id. An id expires after 30 minutes without a successful use, and the store drops the oldest idle ids past 10,000. `DELETE` stays `405`. The adapter forwards `tools/list` and `tools/call` to the stateless handler and does not map the id onto an upstream session. `Authorization: Bearer` is left in place; a missing bearer is still `401` and does not create a session. `MCP_TRANSPORT=sse` (the deprecated HTTP+SSE transport) is rejected at startup. `http` selects the same Streamable HTTP endpoint.
 
-A local process binds `127.0.0.1`. The Docker image sets `MCP_HOST=0.0.0.0` and `MCP_ALLOWED_HOSTS=*` so `docker run -p 8080:8080` and the Fly `internal_port` reach the server and the proxy's Host header is accepted. An env file that sets `MCP_HOST=127.0.0.1` or the loopback allowlist overrides that. Leave both unset in a container env file unless you intend to replace the image values. On Fly, the shipped `fly.toml` supplies `MCP_TRANSPORT=streamable-http` in its `[env]` section, so a deployment serves HTTP without setting the variable manually.
+A local process binds `127.0.0.1`. The Docker image sets `MCP_HOST=0.0.0.0` so `docker run -p 8080:8080` and the Fly `internal_port` reach the server, while keeping the loopback `MCP_ALLOWED_HOSTS` default. Container, Fly.io, and reverse-proxy deployments reached via a non-loopback `Host` header must set `MCP_ALLOWED_HOSTS` to their service hostname or FQDN. An env file that sets `MCP_HOST=127.0.0.1` overrides the container bind address. On Fly, the shipped `fly.toml` supplies `MCP_TRANSPORT=streamable-http` in its `[env]` section, so a deployment serves HTTP without setting the variable manually.
 
 Browser requests that send an `Origin` header are checked. A missing `Origin` is allowed for non-browser clients. The default Host allowlist is loopback, so a page that sends `Host: evil.example` and `Origin: http://evil.example` is rejected. Set `MCP_ALLOWED_ORIGINS` when a browser origin is not the same host the server sees.
 

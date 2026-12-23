@@ -28,8 +28,9 @@ class Settings(BaseSettings):
     mcp_port: int = Field(8080, validation_alias="MCP_PORT")
     mcp_path: str = Field("/api/v1/stream/mcp", validation_alias="MCP_PATH")
     mcp_auth_token: str = Field("", validation_alias="MCP_AUTH_TOKEN")
+    mcp_allow_unauthenticated_http: bool = Field(False, validation_alias="MCP_ALLOW_UNAUTHENTICATED_HTTP")
     # Loopback hosts. A wildcard Host list lets a DNS-rebinding Origin through
-    # when it matches Host. The Docker image widens this for a published port.
+    # when it matches Host.
     mcp_allowed_hosts: str = Field(DEFAULT_MCP_ALLOWED_HOSTS, validation_alias="MCP_ALLOWED_HOSTS")
     mcp_allowed_origins: str = Field("", validation_alias="MCP_ALLOWED_ORIGINS")
     tool_calls_per_second: float = Field(10.0, validation_alias="MCP_TOOL_CALLS_PER_SECOND")

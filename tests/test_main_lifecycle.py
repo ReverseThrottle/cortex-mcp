@@ -38,7 +38,9 @@ _ENV = {
 
 @pytest.fixture
 def startup_env(monkeypatch):
-    previous = {name: os.environ.get(name) for name in _ENV}
+    managed = (*_ENV.keys(), "MCP_ALLOW_UNAUTHENTICATED_HTTP")
+    previous = {name: os.environ.get(name) for name in managed}
+    monkeypatch.delenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", raising=False)
     for name, value in _ENV.items():
         monkeypatch.setenv(name, value)
     reload_config()
@@ -217,10 +219,35 @@ class _RecordHandler(logging.Handler):
 
 
 @pytest.mark.asyncio
-async def test_http_without_auth_token_warns_but_stdio_does_not(startup_env, monkeypatch):
-    monkeypatch.setenv("MCP_AUTH_TOKEN", "")
+@pytest.mark.parametrize("transport", ["streamable-http", "http"])
+@pytest.mark.parametrize("token", ["", "   "])
+@pytest.mark.parametrize("allow_unauth", [None, "false"])
+async def test_http_without_auth_token_fails_before_server_is_built(
+    startup_env, monkeypatch, transport, token, allow_unauth
+):
+    calls = _stub_runners(monkeypatch)
+    created = _stub_server_factory(monkeypatch)
+    monkeypatch.setenv("MCP_AUTH_TOKEN", token)
+    if allow_unauth is None:
+        monkeypatch.delenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", raising=False)
+    else:
+        monkeypatch.setenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", allow_unauth)
     reload_config()
-    _stub_runners(monkeypatch)
+
+    with pytest.raises(ValueError, match="MCP_AUTH_TOKEN"):
+        await main.async_main(transport)
+
+    assert created == []
+    assert calls["http"] == []
+
+
+@pytest.mark.asyncio
+async def test_http_without_auth_token_opt_out_warns_and_starts(startup_env, monkeypatch):
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "")
+    monkeypatch.setenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", "true")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "127.0.0.1,localhost")
+    reload_config()
+    calls = _stub_runners(monkeypatch)
     _stub_server_factory(monkeypatch)
     # setup_logging clears root handlers, so record on the named logger itself.
     handler = _RecordHandler()
@@ -228,11 +255,60 @@ async def test_http_without_auth_token_warns_but_stdio_does_not(startup_env, mon
     logger.addHandler(handler)
     try:
         await main.async_main("streamable-http")
+        assert len(calls["http"]) == 1
         assert any(
             r.levelno == logging.WARNING and "MCP_AUTH_TOKEN is not set" in r.getMessage() for r in handler.records
         )
-        handler.records.clear()
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hosts", ["*", "*.example.com", "host?.local", ""])
+async def test_http_unauthenticated_opt_out_rejects_wildcard_hosts(startup_env, monkeypatch, hosts):
+    calls = _stub_runners(monkeypatch)
+    created = _stub_server_factory(monkeypatch)
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "")
+    monkeypatch.setenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", "true")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", hosts)
+    reload_config()
+
+    with pytest.raises(ValueError, match="MCP_ALLOW_UNAUTHENTICATED_HTTP"):
+        await main.async_main("streamable-http")
+
+    assert created == []
+    assert calls["http"] == []
+
+
+@pytest.mark.asyncio
+async def test_whitespace_auth_token_is_normalized_to_empty(startup_env, monkeypatch):
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "   ")
+    monkeypatch.setenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", "true")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "127.0.0.1,localhost")
+    reload_config()
+    calls = _stub_runners(monkeypatch)
+    created = _stub_server_factory(monkeypatch)
+
+    await main.async_main("streamable-http")
+
+    assert created == [("dummy-key", "1", "example.invalid", "")]
+    _, kwargs = calls["http"][0]
+    assert kwargs["middleware"][0].kwargs["auth_token"] == ""
+
+
+@pytest.mark.asyncio
+async def test_stdio_without_auth_token_and_wildcard_hosts_is_silent(startup_env, monkeypatch):
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "*")
+    reload_config()
+    calls = _stub_runners(monkeypatch)
+    _stub_server_factory(monkeypatch)
+    handler = _RecordHandler()
+    logger = logging.getLogger("Cortex MCP")
+    logger.addHandler(handler)
+    try:
         await main.async_main("stdio")
+        assert len(calls["stdio"]) == 1
         assert not [r for r in handler.records if r.levelno >= logging.WARNING]
     finally:
         logger.removeHandler(handler)

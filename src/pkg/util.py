@@ -22,6 +22,11 @@ CUSTOM_DIR = USECASES_DIR / "custom_components"
 REMOTE_DIR = USECASES_DIR / "remote_components"
 
 
+def csv_list(value: str) -> list[str]:
+    """Split a comma-separated string into stripped non-empty items."""
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
 def create_response(data: dict, is_error: bool = False) -> str:
     """
     Create a JSON response with success status indicator.
