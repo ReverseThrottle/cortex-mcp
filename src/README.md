@@ -32,6 +32,7 @@ python src/cli.py start [OPTIONS]
 - `--api_key_id <ID>`: The ID of the API key 
 - `--api_key_secret <SECRET>`: The API key secret 
 - `--server-url <URL>`: The Cortex PAPI server URL
+- `--key-type <TYPE>`: API key type (choices: standard, advanced, default: standard; falls back to `CORTEX_MCP_PAPI_KEY_TYPE`)
 - `--log-level <LEVEL>`: Log level (choices: DEBUG, INFO, WARNING, ERROR, CRITICAL, default: INFO)
 
 ### update
@@ -47,6 +48,7 @@ python src/cli.py update [OPTIONS]
 - `--api_key_id <ID>`: The ID of the API key 
 - `--api_key_secret <SECRET>`: The API key secret 
 - `--server-url <URL>`: The Cortex PAPI server URL 
+- `--key-type <TYPE>`: API key type (choices: standard, advanced, default: standard; falls back to `CORTEX_MCP_PAPI_KEY_TYPE`)
 - `--folder <PATH>`: The path to the content folder to be updated (default: remote_components)
 
 ### version
@@ -67,6 +69,7 @@ The following environment variables can be set instead of using command-line fla
 
 ### Optional Environment Variables
 - `LOG_LEVEL`: Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+- `CORTEX_MCP_PAPI_KEY_TYPE`: API key type (standard, advanced, default: standard). `advanced` sends `SHA256(key + nonce + timestamp)` instead of the raw key
 - `CORTEX_MCP_UPDATE_FOLDER`: Path to the content folder for updates
 
 ## Usage Examples
