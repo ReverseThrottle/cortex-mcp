@@ -49,7 +49,16 @@ def _parse(monkeypatch, *argv: str):
 
 
 def _args(**extra) -> argparse.Namespace:
-    return argparse.Namespace(api_key_id=1, api_key_secret="secret", server_url="https://tenant.example", **extra)
+    defaults = {
+        "api_key_id": 1,
+        "api_key_secret": "secret",
+        "api_key_secret_stdin": False,
+        "server_url": "https://tenant.example",
+        "expected_sha256": None,
+        "allow_unverified_update": True,
+    }
+    defaults.update(extra)
+    return argparse.Namespace(**defaults)
 
 
 def _zip(*members: str | zipfile.ZipInfo) -> zipfile.ZipFile:
@@ -248,7 +257,7 @@ def test_omitted_api_key_id_with_unset_env_reaches_guidance(isolated_env, monkey
     ("flag", "guidance"),
     [
         ("--api_key_id", "Please provide --api_key_id or set CORTEX_MCP_PAPI_AUTH_ID"),
-        ("--api_key_secret", "Please provide --api_key_secret or set CORTEX_MCP_PAPI_AUTH_HEADER"),
+        ("--api_key_secret", "Set CORTEX_MCP_PAPI_AUTH_HEADER environment variable or pass --api-key-secret-stdin"),
         ("--server-url", "Please provide --server-url or set CORTEX_MCP_PAPI_URL"),
     ],
 )
@@ -568,6 +577,7 @@ def test_main_cli_update_success_exits_zero(isolated_env, monkeypatch, tmp_path)
             "https://tenant.example",
             "--folder",
             str(target),
+            "--allow-unverified-update",
         ],
     )
     # Returning without SystemExit is the exit-0 contract of main_cli.
@@ -600,3 +610,154 @@ def test_main_cli_version_prints_at_every_log_level(isolated_env, monkeypatch, c
     cli.main_cli()
     captured = capsys.readouterr()
     assert f"[Python] Cortex MCP Server Version: {cli.__version__}" in captured.out
+
+
+def test_safe_extract_rejects_spoofed_file_size_bomb_and_too_many_members(tmp_path, monkeypatch):
+    # Spoofed ZIP header: file_size claims 4 bytes, actual decompressed stream is 2048 bytes
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("remote_tools/bomb.yml", b"A" * 2048)
+    buf.seek(0)
+    with zipfile.ZipFile(buf, "r") as zf:
+        zf.infolist()[0].file_size = 4
+        monkeypatch.setattr(zf, "open", lambda member, mode="r": io.BytesIO(b"A" * 2048))
+        monkeypatch.setattr(cli, "MAX_UPDATE_MEMBER_BYTES", 512)
+        with pytest.raises(ValueError, match="exceeds"):
+            cli.safe_extract(zf, str(tmp_path / "out1"))
+
+    # Too many members
+    monkeypatch.setattr(cli, "MAX_UPDATE_MEMBERS", 2)
+    with pytest.raises(ValueError, match="too many entries"):
+        cli.safe_extract(_zip("remote_tools/a.yml", "remote_tools/b.yml", "remote_tools/c.yml"), str(tmp_path / "out2"))
+
+
+@pytest.mark.asyncio
+async def test_update_sha256_verification_contract(isolated_env, monkeypatch, tmp_path, caplog):
+    import hashlib
+
+    target = tmp_path / "remote_tools"
+    target.mkdir()
+    zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
+    digest = hashlib.sha256(Path(zip_path).read_bytes()).hexdigest()
+
+    # 1. Missing digest & no --allow-unverified-update -> exits 1
+    async def fake_download():
+        return zip_path
+
+    monkeypatch.setattr(cli, "download_update_package", fake_download)
+    with caplog.at_level("ERROR"):
+        with pytest.raises(SystemExit) as caught:
+            await cli.update_tools(_args(folder=str(target), expected_sha256=None, allow_unverified_update=False))
+    assert caught.value.code == 1
+    assert "Refusing to extract unverified update archive" in caplog.text
+
+    # 2. Mismatched digest -> exits 1
+    zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
+    caplog.clear()
+    with caplog.at_level("ERROR"):
+        with pytest.raises(SystemExit) as caught:
+            await cli.update_tools(_args(folder=str(target), expected_sha256="0" * 64, allow_unverified_update=False))
+    assert caught.value.code == 1
+    assert "SHA-256 mismatch" in caplog.text
+
+    # 3. Matching digest -> succeeds
+    zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
+    await cli.update_tools(_args(folder=str(target), expected_sha256=digest, allow_unverified_update=False))
+    assert (target / "new.yml").read_text() == "new"
+
+
+def test_show_updated_contents_pure_python_on_win32_with_shell_metacharacters(tmp_path, monkeypatch, caplog):
+    assert not hasattr(cli, "subprocess")
+    tricky = tmp_path / "remote&whoami"
+    tricky.mkdir()
+    (tricky / "tool.yml").write_text("ok")
+    (tricky / "subdir").mkdir()
+    monkeypatch.setattr(sys, "platform", "win32")
+    with caplog.at_level("INFO"):
+        cli.show_updated_contents(str(tricky))
+    assert "tool.yml" in caplog.text
+    assert "subdir" in caplog.text
+
+
+def test_api_key_secret_stdin_and_deprecation_behavior(isolated_env, monkeypatch, caplog):
+    # 1. Secret from env alone -> no deprecation warning
+    monkeypatch.setenv("CORTEX_MCP_PAPI_AUTH_HEADER", "env-secret")
+    cli.config = reload_config()
+    args = _parse(monkeypatch, "update", "--api_key_id", "1", "--server-url", "https://tenant.example")
+    with caplog.at_level("WARNING"):
+        cli.setup_env(args)
+    assert os.environ["CORTEX_MCP_PAPI_AUTH_HEADER"] == "env-secret"
+    assert "deprecated" not in caplog.text
+
+    # 2. Secret from --api_key_secret -> deprecation warning without leaking secret
+    os.environ.pop("CORTEX_MCP_PAPI_AUTH_HEADER", None)
+    cli.config = reload_config()
+    caplog.clear()
+    args = _parse(
+        monkeypatch,
+        "update",
+        "--api_key_id",
+        "1",
+        "--api_key_secret",
+        "super-secret-value",
+        "--server-url",
+        "https://tenant.example",
+    )
+    with caplog.at_level("WARNING"):
+        cli.setup_env(args)
+    assert "deprecated" in caplog.text
+    assert "super-secret-value" not in caplog.text
+
+    # 3. --api-key-secret-stdin on update -> reads secret from stdin
+    os.environ.pop("CORTEX_MCP_PAPI_AUTH_HEADER", None)
+    cli.config = reload_config()
+    monkeypatch.setattr(sys, "stdin", io.StringIO("stdin-secret\n"))
+    args = _parse(
+        monkeypatch,
+        "update",
+        "--api_key_id",
+        "1",
+        "--api-key-secret-stdin",
+        "--server-url",
+        "https://tenant.example",
+    )
+    cli.setup_env(args)
+    assert os.environ["CORTEX_MCP_PAPI_AUTH_HEADER"] == "stdin-secret"
+
+    # 4. --api-key-secret-stdin on start with HTTP transport -> works
+    os.environ.pop("CORTEX_MCP_PAPI_AUTH_HEADER", None)
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    cli.config = reload_config()
+    monkeypatch.setattr(sys, "stdin", io.StringIO("http-stdin-secret\n"))
+    args = _parse(
+        monkeypatch,
+        "start",
+        "--api_key_id",
+        "1",
+        "--api-key-secret-stdin",
+        "--server-url",
+        "https://tenant.example",
+    )
+    cli.setup_env(args)
+    assert os.environ["CORTEX_MCP_PAPI_AUTH_HEADER"] == "http-stdin-secret"
+
+    # 5. --api-key-secret-stdin on start with stdio transport -> exits 1
+    os.environ.pop("CORTEX_MCP_PAPI_AUTH_HEADER", None)
+    monkeypatch.setenv("MCP_TRANSPORT", "stdio")
+    cli.config = reload_config()
+    monkeypatch.setattr(sys, "stdin", io.StringIO("stdio-stdin-secret\n"))
+    args = _parse(
+        monkeypatch,
+        "start",
+        "--api_key_id",
+        "1",
+        "--api-key-secret-stdin",
+        "--server-url",
+        "https://tenant.example",
+    )
+    caplog.clear()
+    with caplog.at_level("ERROR"):
+        with pytest.raises(SystemExit) as caught:
+            cli.setup_env(args)
+    assert caught.value.code == 1
+    assert "MCP_TRANSPORT=stdio" in caplog.text

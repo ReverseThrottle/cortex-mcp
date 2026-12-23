@@ -281,3 +281,90 @@ async def test_get_fetcher_normalizes_the_settings_url(papi_env):
     fetcher = await get_fetcher(_FakeContext({"Authorization": "lifespan-key", "X-XDR-AUTH-ID": "7"}))
 
     assert fetcher.url == "https://api-tenant.example"
+
+
+@pytest.mark.asyncio
+async def test_stream_rejects_declared_content_length_over_cap():
+    from entities.exceptions import PAPIResponseError
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"1234567890", headers={"Content-Length": "10"})
+
+    client = PAPIClient(
+        "https://api-tenant.example",
+        "tenant-secret",
+        "42",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(PAPIResponseError, match="exceeds"):
+        await client.stream("POST", "/public_api/v1/mcp/download/", max_bytes=5)
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stream_rejects_actual_body_over_cap_without_content_length():
+    from entities.exceptions import PAPIResponseError
+
+    class _ChunkedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"1234"
+            yield b"5678"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_ChunkedStream())
+
+    client = PAPIClient(
+        "https://api-tenant.example",
+        "tenant-secret",
+        "42",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(PAPIResponseError, match="exceeded"):
+        await client.stream("POST", "/public_api/v1/mcp/download/", max_bytes=5)
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stream_rejects_https_to_http_redirect_downgrade():
+    from entities.exceptions import PAPIResponseError
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "http://insecure.example/archive.zip"})
+
+    client = PAPIClient(
+        "https://api-tenant.example",
+        "tenant-secret",
+        "42",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(PAPIResponseError, match="insecure HTTP redirect downgrade"):
+        await client.stream("POST", "/public_api/v1/mcp/download/")
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stream_strips_auth_headers_on_cross_origin_https_redirect():
+    seen_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(request)
+        if len(seen_requests) == 1:
+            return httpx.Response(302, headers={"Location": "https://cdn.other.example/archive.zip"})
+        return httpx.Response(200, content=b"PK\x03\x04ok")
+
+    client = PAPIClient(
+        "https://api-tenant.example",
+        "tenant-secret",
+        "42",
+        key_type="advanced",
+        transport=httpx.MockTransport(handler),
+    )
+    buf = await client.stream("POST", "/public_api/v1/mcp/download/")
+    await client.aclose()
+
+    assert buf.read() == b"PK\x03\x04ok"
+    assert len(seen_requests) == 2
+    assert "authorization" in seen_requests[0].headers
+    assert seen_requests[1].method == "GET"
+    for secret_header in ("authorization", "x-xdr-auth-id", "x-xdr-nonce", "x-xdr-timestamp"):
+        assert secret_header not in seen_requests[1].headers

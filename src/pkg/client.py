@@ -1,6 +1,5 @@
 import asyncio
 import contextvars
-import gzip
 import io
 import json
 import logging
@@ -31,6 +30,11 @@ from pkg.call_deadline import (
     remaining_seconds,
     reset_call_deadline,
     upstream_timeout_message,
+)
+from pkg.decompression import (
+    DEFAULT_MAX_DECOMPRESSED_BYTES,
+    DecompressionLimitError,
+    bounded_gunzip,
 )
 from pkg.retry_policy import (
     SIDE_EFFECT_TIMEOUT_NOTE,
@@ -118,7 +122,20 @@ _preserve_binary_body: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "papi_preserve_binary_body",
     default=False,
 )
+_suppress_auth_headers: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "papi_suppress_auth_headers",
+    default=False,
+)
 _GZIP_MAGIC = b"\x1f\x8b"
+MAX_STREAM_DOWNLOAD_BYTES = 64 * 1024 * 1024  # 64 MiB
+MAX_STREAM_REDIRECTS = 5
+_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+_SENSITIVE_AUTH_HEADERS = {
+    "authorization",
+    "x-xdr-auth-id",
+    "x-xdr-nonce",
+    "x-xdr-timestamp",
+}
 
 
 class ResponseBytes(bytes):
@@ -186,8 +203,11 @@ def _coerce_textual_response(response: httpx.Response) -> httpx.Response:
     """
     content = response.content
     if content[:2] == _GZIP_MAGIC:
+        limit = max(get_config().mcp_max_response_bytes, DEFAULT_MAX_DECOMPRESSED_BYTES)
         try:
-            decoded = gzip.decompress(content)
+            decoded = bounded_gunzip(content, max_bytes=limit)
+        except DecompressionLimitError as exc:
+            raise PAPIResponseError(str(exc)) from None
         except (OSError, EOFError, zlib.error):
             pass
         else:
@@ -374,7 +394,8 @@ class PAPIClient(httpx.AsyncClient):
                 raise PAPIDeadlineError(upstream_timeout_message(str(request.url), armed_budget_seconds()))
             outgoing = request if attempt == 0 else self._clone_request(template)
             attempt_timeout = self._apply_attempt_timeout(outgoing)
-            self._apply_auth_headers(outgoing)
+            if not _suppress_auth_headers.get():
+                self._apply_auth_headers(outgoing)
             try:
                 response = await super().send(outgoing, **kwargs)
             except (ConnectError, TimeoutException, RequestError) as exc:
@@ -588,6 +609,7 @@ class PAPIClient(httpx.AsyncClient):
         headers=None,
         cookies=None,
         timeout=None,
+        max_bytes: int = MAX_STREAM_DOWNLOAD_BYTES,
     ) -> io.BytesIO:
         """
         Asynchronously downloads a file from a URL using httpx streaming
@@ -601,6 +623,7 @@ class PAPIClient(httpx.AsyncClient):
             data (dict, optional): Request payload data. Will be JSON serialized.
             headers (dict, optional): Custom HTTP headers. If not provided, default
                                     headers with authentication will be used.
+            max_bytes (int, optional): Maximum allowed download size in bytes.
 
         Returns:
             An io.BytesIO object containing the downloaded zip file data,
@@ -623,53 +646,104 @@ class PAPIClient(httpx.AsyncClient):
             # Use io.BytesIO to create an in-memory binary buffer.
             zip_buffer = io.BytesIO()
 
-            async with super().stream(
-                method=method,
-                url=url,
-                content=content if content else data,
-                params=params,
-                headers=headers,
-                cookies=cookies,
-                timeout=timeout if timeout else self.timeout,
-                json=json,
-                follow_redirects=True,
-            ) as response:
+            current_method = method
+            current_url: str | httpx.URL = url
+            current_content = content if content else data
+            current_json = json
+            current_params = params
+            current_headers = httpx.Headers(headers)
+            cross_origin = False
 
-                # Helper function to safely get response content for error messages
-                async def get_response_content() -> str:
-                    try:
-                        # For streaming responses, we need to read the content
-                        content_bytes = b""
-                        async for res_chunk in response.aiter_bytes():
-                            content_bytes += res_chunk
-                            # Limit content size for error messages (first 1000 chars)
-                            if len(content_bytes) > get_config().http_response_error_message_max_size:
-                                break
-                        return content_bytes.decode("utf-8", errors="ignore")
-                    except Exception:
-                        return f"Unable to read response content (status: {response.status_code})"
+            for hop in range(MAX_STREAM_REDIRECTS + 1):
+                auth_token = _suppress_auth_headers.set(cross_origin)
+                try:
+                    async with super().stream(
+                        method=current_method,
+                        url=current_url,
+                        content=current_content,
+                        params=current_params,
+                        headers=current_headers,
+                        cookies=cookies,
+                        timeout=timeout if timeout else self.timeout,
+                        json=current_json,
+                        follow_redirects=False,
+                    ) as response:
+                        if response.status_code in _REDIRECT_STATUS_CODES and "location" in response.headers:
+                            next_url = response.url.join(response.headers["location"])
+                            if response.url.scheme == "https" and next_url.scheme != "https":
+                                raise PAPIResponseError(
+                                    f"Refusing insecure HTTP redirect downgrade from {response.url} to {next_url}"
+                                )
+                            if hop == MAX_STREAM_REDIRECTS:
+                                raise PAPIResponseError(
+                                    f"Exceeded maximum redirects ({MAX_STREAM_REDIRECTS}) while streaming {url}"
+                                )
+                            if next_url.origin != response.url.origin:
+                                cross_origin = True
+                                for hdr in list(current_headers.keys()):
+                                    if hdr.lower() in _SENSITIVE_AUTH_HEADERS:
+                                        del current_headers[hdr]
+                            if response.status_code == 303 or (
+                                response.status_code in {301, 302} and current_method.upper() == "POST"
+                            ):
+                                current_method = "GET"
+                                current_content = None
+                                current_json = None
+                            current_url = next_url
+                            current_params = None
+                            continue
 
-                if response.status_code < 200 or response.status_code >= 300:
-                    response_text = await get_response_content()
-                    err = _status_exception(url, response.status_code, response_text)
-                    logger.error(str(err))
-                    raise err
+                        # Helper function to safely get response content for error messages
+                        async def get_response_content() -> str:
+                            try:
+                                # For streaming responses, we need to read the content
+                                content_bytes = b""
+                                async for res_chunk in response.aiter_bytes():
+                                    content_bytes += res_chunk
+                                    # Limit content size for error messages (first 1000 chars)
+                                    if len(content_bytes) > get_config().http_response_error_message_max_size:
+                                        break
+                                return content_bytes.decode("utf-8", errors="ignore")
+                            except Exception:
+                                return f"Unable to read response content (status: {response.status_code})"
 
-                # If we get here, the response was successful (2xx)
-                # Get the total file size from headers if available.
-                total_size = int(response.headers.get("Content-Length", 0))
-                downloaded_size = 0
+                        if response.status_code < 200 or response.status_code >= 300:
+                            response_text = await get_response_content()
+                            err = _status_exception(url, response.status_code, response_text)
+                            logger.error(str(err))
+                            raise err
 
-                # Iterate over the response content in chunks asynchronously.
-                async for chunk in response.aiter_bytes():
-                    zip_buffer.write(chunk)
-                    downloaded_size += len(chunk)
-                    if total_size > 0:
-                        # Display download progress.
-                        progress = (downloaded_size / total_size) * 100
-                        logger.info(f"\rDownloading... {progress:.2f}% complete")
+                        # If we get here, the response was successful (2xx)
+                        # Get the total file size from headers if available.
+                        raw_content_length = response.headers.get("Content-Length")
+                        total_size = 0
+                        if raw_content_length is not None:
+                            try:
+                                total_size = int(raw_content_length)
+                            except ValueError:
+                                total_size = 0
+                        if total_size > max_bytes:
+                            raise PAPIResponseError(
+                                f"Stream download ({total_size} bytes) exceeds the {max_bytes} byte cap."
+                            )
 
-                logger.info("\nDownload finished successfully.")
+                        downloaded_size = 0
+
+                        # Iterate over the response content in chunks asynchronously.
+                        async for chunk in response.aiter_bytes():
+                            downloaded_size += len(chunk)
+                            if downloaded_size > max_bytes:
+                                raise PAPIResponseError(f"Stream download exceeded the {max_bytes} byte cap.")
+                            zip_buffer.write(chunk)
+                            if total_size > 0:
+                                # Display download progress.
+                                progress = (downloaded_size / total_size) * 100
+                                logger.info(f"\rDownloading... {progress:.2f}% complete")
+
+                        logger.info("\nDownload finished successfully.")
+                        break
+                finally:
+                    _suppress_auth_headers.reset(auth_token)
 
         except ConnectError as e:
             logger.exception(f"Connection failed for request to {url}: {e}")

@@ -307,3 +307,91 @@ async def test_empty_incident_id_does_not_call_the_tenant(monkeypatch):
     await fetcher.aclose()
     assert payload["success"] == "false"
     assert "empty" in payload["error"]
+
+
+def test_bounded_gunzip_valid_single_and_multi_member():
+    from pkg.decompression import bounded_gunzip
+
+    single = gzip.compress(b"hello world")
+    assert bounded_gunzip(single, max_bytes=1024) == b"hello world"
+
+    multi = gzip.compress(b"part1-") + gzip.compress(b"part2")
+    assert bounded_gunzip(multi, max_bytes=1024) == b"part1-part2"
+
+
+def test_bounded_gunzip_rejects_single_and_multi_member_bombs():
+    from pkg.decompression import DecompressionLimitError, bounded_gunzip
+
+    bomb = gzip.compress(b"A" * 4096)
+    with pytest.raises(DecompressionLimitError, match="exceeds"):
+        bounded_gunzip(bomb, max_bytes=1024)
+
+    multi_bomb = gzip.compress(b"A" * 600) + gzip.compress(b"B" * 600)
+    with pytest.raises(DecompressionLimitError, match="exceeds"):
+        bounded_gunzip(multi_bomb, max_bytes=1024)
+
+
+def test_bounded_gunzip_rejects_empty_truncated_and_compressed_cap():
+    from pkg.decompression import DecompressionLimitError, bounded_gunzip
+
+    with pytest.raises(EOFError):
+        bounded_gunzip(b"", max_bytes=1024)
+
+    valid = gzip.compress(b"hello world")
+    with pytest.raises(EOFError):
+        bounded_gunzip(valid[:-4], max_bytes=1024)
+
+    with pytest.raises(DecompressionLimitError, match="Compressed gzip payload"):
+        bounded_gunzip(valid, max_bytes=1024, max_compressed_bytes=len(valid) - 1)
+
+
+@pytest.mark.asyncio
+async def test_client_request_rejects_gzip_bomb_with_papi_response_error(monkeypatch):
+    from pkg import decompression
+
+    monkeypatch.setattr(decompression, "DEFAULT_MAX_DECOMPRESSED_BYTES", 512)
+    monkeypatch.setattr("pkg.client.DEFAULT_MAX_DECOMPRESSED_BYTES", 512)
+    monkeypatch.setenv("MCP_MAX_RESPONSE_BYTES", "512")
+    reload_config()
+    try:
+        bomb = gzip.compress(b"X" * 2048)
+        client = PAPIClient(
+            "https://api.example.invalid",
+            "tenant-secret",
+            "42",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, content=bomb)),
+        )
+        with pytest.raises(PAPIResponseError, match="exceeds"):
+            await client.request("POST", "/public_api/v1/demo/get")
+        await client.aclose()
+    finally:
+        monkeypatch.delenv("MCP_MAX_RESPONSE_BYTES", raising=False)
+        reload_config()
+
+
+def test_content_exports_rejects_gzip_bomb_and_oversized_compressed(monkeypatch):
+    bomb = gzip.compress(b"Z" * 2048)
+    monkeypatch.setattr("usecase.builtin_components.content_exports._MAX_TOTAL_UNCOMPRESSED", 512)
+    with pytest.raises(ValueError, match="exceeds"):
+        interpret_export_body(bomb, content_type="application/gzip")
+
+    small = gzip.compress(b'{"ok": true}')
+    monkeypatch.setattr("usecase.builtin_components.content_exports._MAX_EXPORT_BYTES", len(small) - 1)
+    with pytest.raises(ValueError, match="exceeds"):
+        interpret_export_body(small, content_type="application/gzip")
+
+
+def test_decode_xql_stream_rejects_gzip_bomb(monkeypatch):
+    from pkg.decompression import DecompressionLimitError
+    from usecase.custom_components.xql_query import decode_xql_stream
+
+    monkeypatch.setattr("usecase.custom_components.xql_query.DEFAULT_MAX_DECOMPRESSED_BYTES", 512)
+    monkeypatch.setenv("MCP_MAX_RESPONSE_BYTES", "512")
+    reload_config()
+    try:
+        bomb = gzip.compress(b"Q" * 2048)
+        with pytest.raises(DecompressionLimitError, match="exceeds"):
+            decode_xql_stream(bomb)
+    finally:
+        monkeypatch.delenv("MCP_MAX_RESPONSE_BYTES", raising=False)
+        reload_config()
