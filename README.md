@@ -904,24 +904,23 @@ python src/cli.py <command> [OPTIONS]
 Start the MCP server.
 
 ```bash
-python src/cli.py start \
+CORTEX_MCP_PAPI_AUTH_HEADER="your-secret" python src/cli.py start \
   --api_key_id 12345 \
-  --api_key_secret "your-secret" \
   --server-url "https://api-acme.xdr.us.paloaltonetworks.com" \
   --key-type standard \
   --log-level INFO
 ```
 
-All flags fall back to the corresponding environment variables if not provided.
+All flags fall back to the corresponding environment variables if not provided. For HTTP transport, you can also pass `--api-key-secret-stdin` instead of setting `CORTEX_MCP_PAPI_AUTH_HEADER`.
 
 ### `update`
 
 Download the latest Cortex-managed remote components from the Cortex API and replace the `remote_components` folder.
 
 ```bash
-python src/cli.py update
-# or with a custom folder:
-python src/cli.py update --folder /path/to/remote_components
+python src/cli.py update --expected-sha256 "<64-char-hex-sha256>"
+# or with a custom folder (or set CORTEX_MCP_UPDATE_SHA256):
+python src/cli.py update --folder /path/to/remote_components --expected-sha256 "<64-char-hex-sha256>"
 ```
 
 > **Warning:** The `remote_components` folder is fully replaced on every update. Do not store custom tools there.

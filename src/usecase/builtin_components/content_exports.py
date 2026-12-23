@@ -6,7 +6,6 @@ operation ids are removed from the catalog and served here.
 """
 
 import base64
-import gzip
 import io
 import json
 import logging
@@ -26,6 +25,11 @@ from entities.exceptions import (
     PAPIServerError,
 )
 from pkg.client import ResponseBytes, binary_response_error, response_media_type
+from pkg.decompression import (
+    DEFAULT_MAX_DECOMPRESSED_BYTES,
+    DecompressionLimitError,
+    bounded_gunzip,
+)
 from pkg.util import create_response, path_segment_error
 from usecase.base_module import BaseModule
 from usecase.fetcher import get_fetcher
@@ -45,6 +49,7 @@ _ZIP_MAGIC = b"PK\x03\x04"
 _ARCHIVE_MEDIA_TYPES = {"application/zip", "application/octet-stream"}
 # Keep a zip out of the model context when the archive is larger than this.
 _MAX_EXPORT_BYTES = 8 * 1024 * 1024
+_MAX_TOTAL_UNCOMPRESSED = DEFAULT_MAX_DECOMPRESSED_BYTES
 _MAX_LISTED_FILES = 200
 _EXPORT_TIMEOUT_SECONDS = 300
 
@@ -75,7 +80,13 @@ class ExportRequest(BaseModel):
 
 def _gunzip(content: bytes) -> bytes:
     try:
-        return gzip.decompress(content)
+        return bounded_gunzip(
+            content,
+            max_bytes=_MAX_TOTAL_UNCOMPRESSED,
+            max_compressed_bytes=_MAX_EXPORT_BYTES,
+        )
+    except DecompressionLimitError:
+        raise
     except (OSError, EOFError, zlib.error) as exc:
         raise ValueError(f"gzip response ({len(content)} bytes) could not be decompressed") from exc
 

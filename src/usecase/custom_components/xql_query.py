@@ -1,5 +1,4 @@
 import asyncio
-import gzip
 import json
 import logging
 from typing import Annotated, Optional
@@ -17,6 +16,7 @@ from entities.exceptions import (
     PAPIServerError,
 )
 from pkg.call_deadline import record_call_recovery
+from pkg.decompression import DEFAULT_MAX_DECOMPRESSED_BYTES, bounded_gunzip
 from pkg.tool_classification import write_tool_enabled
 from pkg.util import create_response
 from usecase.base_module import BaseModule
@@ -189,7 +189,8 @@ async def run_xql_query(
 def decode_xql_stream(payload: bytes) -> dict:
     """Turn a Get XQL query results stream body into JSON. Cortex gzips that response."""
     if payload[:2] == b"\x1f\x8b":
-        payload = gzip.decompress(payload)
+        limit = max(get_config().mcp_max_response_bytes, DEFAULT_MAX_DECOMPRESSED_BYTES)
+        payload = bounded_gunzip(payload, max_bytes=limit)
     text = payload.decode("utf-8")
     try:
         parsed = json.loads(text)

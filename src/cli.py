@@ -1,12 +1,13 @@
 import argparse
 import asyncio
+import hashlib
+import hmac
 import io
 import json
 import logging
 import os
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 import time
@@ -24,6 +25,11 @@ from version import __version__
 
 config = get_config()
 logger = logging.getLogger("CORTEX MCP CLI")
+
+MAX_UPDATE_MEMBERS = 500
+MAX_UPDATE_MEMBER_BYTES = 16 * 1024 * 1024  # 16 MiB
+MAX_UPDATE_TOTAL_BYTES = 64 * 1024 * 1024  # 64 MiB
+_EXTRACT_CHUNK_SIZE = 65536
 
 # --- CLI Setup Functions ---
 
@@ -47,8 +53,14 @@ def setup_api_arguments(subparser: argparse.ArgumentParser):
     subparser.add_argument(
         "--api_key_secret",
         type=str,
-        default=config.papi_auth_header_key,
-        help="The API key (default: environment variable: CORTEX_MCP_PAPI_AUTH_HEADER).",
+        default=None,
+        help="The API key (deprecated: visible in process list; prefer CORTEX_MCP_PAPI_AUTH_HEADER or --api-key-secret-stdin).",
+    )
+    subparser.add_argument(
+        "--api-key-secret-stdin",
+        action="store_true",
+        default=False,
+        help="Read the API key secret from standard input (one line). Cannot be used with stdio transport on 'start'.",
     )
     subparser.add_argument(
         "--server-url",
@@ -99,6 +111,18 @@ def setup_commands(subparsers: argparse._SubParsersAction):
         type=str,
         help="The path to the content folder to be updated (default: environment variable: CORTEX_MCP_UPDATE_FOLDER).",
     )
+    update_parser.add_argument(
+        "--expected-sha256",
+        type=str,
+        default=None,
+        help="Expected SHA-256 hex digest of the update archive (default: environment variable: CORTEX_MCP_UPDATE_SHA256).",
+    )
+    update_parser.add_argument(
+        "--allow-unverified-update",
+        action="store_true",
+        default=False,
+        help="Explicitly allow extracting an update archive without SHA-256 verification when no digest is available.",
+    )
     update_parser.set_defaults(func=update_tools)
 
     # --- 'version' command ---
@@ -116,6 +140,8 @@ def setup_env(args: argparse.Namespace):
     Raises:
         SystemExit: If required arguments are missing
     """
+    global config
+
     # Validate required API key arguments
     if not args.api_key_id:
         logger.error(
@@ -124,12 +150,42 @@ def setup_env(args: argparse.Namespace):
         sys.exit(1)
     os.environ["CORTEX_MCP_PAPI_AUTH_ID"] = str(args.api_key_id)
 
-    if not args.api_key_secret:
+    if getattr(args, "api_key_secret_stdin", False) and args.api_key_secret is not None:
+        logger.error("[Python] Error: --api-key-secret-stdin and --api_key_secret cannot be used together.")
+        sys.exit(1)
+
+    if getattr(args, "api_key_secret_stdin", False):
+        if getattr(args, "command", None) == "start":
+            from main import resolve_transport
+
+            try:
+                effective_transport = resolve_transport(os.environ.get("MCP_TRANSPORT", config.mcp_transport))
+            except ValueError as exc:
+                logger.error(f"[Python] Error: {exc}")
+                sys.exit(1)
+            if effective_transport == "stdio":
+                logger.error(
+                    "[Python] Error: --api-key-secret-stdin cannot be used with 'start' when MCP_TRANSPORT=stdio "
+                    "because stdio uses standard input for MCP JSON-RPC. Use CORTEX_MCP_PAPI_AUTH_HEADER instead."
+                )
+                sys.exit(1)
+        secret = sys.stdin.readline().rstrip("\r\n")
+    elif args.api_key_secret is not None:
+        if args.api_key_secret:
+            logger.warning(
+                "[Python] Warning: --api_key_secret is deprecated because command-line arguments are exposed in "
+                "the OS process table. Use CORTEX_MCP_PAPI_AUTH_HEADER or --api-key-secret-stdin instead."
+            )
+        secret = args.api_key_secret
+    else:
+        secret = os.environ.get("CORTEX_MCP_PAPI_AUTH_HEADER", "") or config.papi_auth_header_key
+
+    if not secret:
         logger.error(
-            "[Python] Error: API key is required. Please provide --api_key_secret or set CORTEX_MCP_PAPI_AUTH_HEADER environment variable."
+            "[Python] Error: API key is required. Set CORTEX_MCP_PAPI_AUTH_HEADER environment variable or pass --api-key-secret-stdin."
         )
         sys.exit(1)
-    os.environ["CORTEX_MCP_PAPI_AUTH_HEADER"] = args.api_key_secret
+    os.environ["CORTEX_MCP_PAPI_AUTH_HEADER"] = secret
 
     if not args.server_url:
         logger.error(
@@ -147,7 +203,6 @@ def setup_env(args: argparse.Namespace):
     if hasattr(args, "folder") and args.folder:
         os.environ["CORTEX_MCP_UPDATE_FOLDER"] = args.folder
 
-    global config
     config = reload_config()
 
 
@@ -235,25 +290,100 @@ async def download_update_package() -> str:
     return temp_zip_path
 
 
+def verify_archive_sha256(
+    zip_path: str,
+    *,
+    expected_sha256: str | None,
+    allow_unverified: bool,
+) -> str:
+    """Verify the SHA-256 digest of a downloaded update archive before extraction."""
+    hasher = hashlib.sha256()
+    with open(zip_path, "rb") as archive_file:
+        while True:
+            chunk = archive_file.read(_EXTRACT_CHUNK_SIZE)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    actual = hasher.hexdigest().lower()
+
+    expected = (
+        (expected_sha256 if expected_sha256 is not None else os.environ.get("CORTEX_MCP_UPDATE_SHA256", ""))
+        .strip()
+        .lower()
+    )
+    if expected:
+        if len(expected) != 64 or not all(c in "0123456789abcdef" for c in expected):
+            raise ValueError("Invalid --expected-sha256 format: must be a 64-character hexadecimal SHA-256 digest.")
+        if not hmac.compare_digest(actual, expected):
+            raise ValueError(f"Update archive SHA-256 mismatch: expected {expected}, got {actual}")
+        return actual
+
+    if not allow_unverified:
+        raise ValueError(
+            f"Refusing to extract unverified update archive (sha256={actual}). "
+            f"Pass --expected-sha256 {actual} (or set CORTEX_MCP_UPDATE_SHA256) after verifying the digest, "
+            "or pass --allow-unverified-update to bypass integrity verification."
+        )
+
+    logger.warning(
+        f"[Python] Warning: Extracting update archive without SHA-256 verification "
+        f"(--allow-unverified-update; sha256={actual})."
+    )
+    return actual
+
+
 def safe_extract(zip_ref: zipfile.ZipFile, extract_to: str):
     """
     Extracts the contents of the zip file from the Cortex MCP server ZIP file.
-    Includes prevention against a malicious file zip slip.
+    Includes prevention against zip slip, symlink escapes, and decompression bombs.
 
     Every member must resolve inside ``extract_to``. Symlink entries are rejected.
+    Actual decompressed bytes are counted during streaming extraction so spoofed
+    ZIP headers cannot bypass size limits.
 
     Args:
         zip_ref: Cortex MCP server ZIP file.
         extract_to: Path to the directory to extract the zip file.
     """
     destination = Path(extract_to).resolve()
-    for member in zip_ref.infolist():
+    members = zip_ref.infolist()
+    if len(members) > MAX_UPDATE_MEMBERS:
+        raise ValueError(f"Archive contains too many entries ({len(members)} > {MAX_UPDATE_MEMBERS})")
+
+    for member in members:
         if not (destination / member.filename).resolve().is_relative_to(destination):
             raise ValueError(f"Unsafe path: {member.filename}")
         # The high 16 bits of external_attr hold the unix mode. A symlink can redirect later writes.
         if stat.S_ISLNK(member.external_attr >> 16):
             raise ValueError(f"Unsafe symlink: {member.filename}")
-    zip_ref.extractall(extract_to)
+        if member.file_size > MAX_UPDATE_MEMBER_BYTES:
+            raise ValueError(
+                f"Archive member '{member.filename}' size ({member.file_size} bytes) exceeds the "
+                f"{MAX_UPDATE_MEMBER_BYTES} byte cap."
+            )
+
+    total_bytes = 0
+    for member in members:
+        target = (destination / member.filename).resolve()
+        if member.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        member_bytes = 0
+        with zip_ref.open(member, "r") as src, open(target, "wb") as dst:
+            while True:
+                chunk = src.read(_EXTRACT_CHUNK_SIZE)
+                if not chunk:
+                    break
+                member_bytes += len(chunk)
+                total_bytes += len(chunk)
+                if member_bytes > MAX_UPDATE_MEMBER_BYTES:
+                    raise ValueError(
+                        f"Archive member '{member.filename}' exceeds the {MAX_UPDATE_MEMBER_BYTES} byte cap."
+                    )
+                if total_bytes > MAX_UPDATE_TOTAL_BYTES:
+                    raise ValueError(f"Archive total extracted size exceeds the {MAX_UPDATE_TOTAL_BYTES} byte cap.")
+                dst.write(chunk)
 
 
 def extract_remote_tools(zip_path: str) -> tuple[str, str]:
@@ -352,16 +482,15 @@ def show_updated_contents(target_path: str):
     Args:
         target_path: Path to the remote_tools directory
     """
-    logger.info("\n[Shell] Listing contents of the updated remote_tools directory...")
+    logger.info("\n[Python] Listing contents of the updated remote_tools directory...")
     try:
-        if sys.platform == "win32":
-            subprocess.run(["dir", target_path], shell=True, check=True)
-        else:
-            subprocess.run(["ls", "-l", target_path], check=True)
-    except subprocess.CalledProcessError as e:
-        logger.error(f"[Python] Error: A shell command failed with exit code {e.returncode}.")
-    except FileNotFoundError:
-        logger.error("[Python] Error: 'ls' or 'dir' command not found. Are they in your PATH?")
+        entries = sorted(Path(target_path).iterdir(), key=lambda entry: entry.name)
+        for entry in entries:
+            kind = "dir" if entry.is_dir() else "file"
+            size = entry.stat().st_size
+            logger.info(f"  [{kind}] {size:>10}  {entry.name}")
+    except OSError as e:
+        logger.error(f"[Python] Error: Could not list directory '{target_path}': {e}")
 
 
 def cleanup_temp_files(temp_zip_path: Optional[str] = None, temp_extract_dir: Optional[str] = None):
@@ -421,6 +550,13 @@ async def update_tools(args: argparse.Namespace):
     try:
         # Download the update package
         temp_zip_path = await download_update_package()
+
+        # Verify archive SHA-256 before extraction
+        verify_archive_sha256(
+            temp_zip_path,
+            expected_sha256=getattr(args, "expected_sha256", None),
+            allow_unverified=bool(getattr(args, "allow_unverified_update", False)),
+        )
 
         # Extract and locate remote_tools directory
         temp_extract_dir, extracted_remote_tools_path = extract_remote_tools(temp_zip_path)

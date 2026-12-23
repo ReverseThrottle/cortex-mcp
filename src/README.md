@@ -30,7 +30,8 @@ python src/cli.py start [OPTIONS]
 
 **Options:**
 - `--api_key_id <ID>`: The ID of the API key 
-- `--api_key_secret <SECRET>`: The API key secret 
+- `--api-key-secret-stdin`: Read the API key secret from standard input (one line; cannot be used with `MCP_TRANSPORT=stdio`)
+- `--api_key_secret <SECRET>`: (Deprecated) The API key secret; prefer `CORTEX_MCP_PAPI_AUTH_HEADER` or `--api-key-secret-stdin`
 - `--server-url <URL>`: The Cortex PAPI server URL
 - `--log-level <LEVEL>`: Log level (choices: DEBUG, INFO, WARNING, ERROR, CRITICAL, default: INFO)
 
@@ -45,9 +46,12 @@ python src/cli.py update [OPTIONS]
 
 **Options:**
 - `--api_key_id <ID>`: The ID of the API key 
-- `--api_key_secret <SECRET>`: The API key secret 
+- `--api-key-secret-stdin`: Read the API key secret from standard input (one line)
+- `--api_key_secret <SECRET>`: (Deprecated) The API key secret; prefer `CORTEX_MCP_PAPI_AUTH_HEADER` or `--api-key-secret-stdin`
 - `--server-url <URL>`: The Cortex PAPI server URL 
 - `--folder <PATH>`: The path to the content folder to be updated (default: remote_components)
+- `--expected-sha256 <HEX>`: Expected SHA-256 hex digest of the update archive (or set `CORTEX_MCP_UPDATE_SHA256`)
+- `--allow-unverified-update`: Explicitly bypass SHA-256 verification when no digest is available
 
 ### version
 Display the current version of the Cortex MCP Server
@@ -84,9 +88,8 @@ python src/cli.py start
 
 
 ```bash
-python src/cli.py start \
+CORTEX_MCP_PAPI_AUTH_HEADER="your-api-key-secret" python src/cli.py start \
     --api_key_id 12345 \
-    --api_key_secret "your-api-key-secret" \
     --server-url "https://your-cortex-server.com" \
     --log-level INFO
 ```
@@ -94,11 +97,14 @@ python src/cli.py start \
 ### Updating remote components:
 
 ```bash
-# Using default folder
-python src/cli.py update
+# Using default folder (with expected SHA-256 digest)
+python src/cli.py update --expected-sha256 "<64-char-hex-sha256>"
 
-# Using custom folder
-python src/cli.py update --folder /path/to/custom/folder
+# Using custom folder (reading secret from stdin)
+printf '%s\n' "$CORTEX_MCP_PAPI_AUTH_HEADER" | python src/cli.py update \
+    --api-key-secret-stdin \
+    --folder /path/to/custom/folder \
+    --expected-sha256 "<64-char-hex-sha256>"
 ```
 
 ## Configuration Priority
