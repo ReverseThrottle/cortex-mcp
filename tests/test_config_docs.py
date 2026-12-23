@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from config.config import Settings
+from usecase.custom_components import xql_query
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
@@ -100,4 +101,33 @@ def test_cli_log_level_help_default_matches_docs() -> None:
     assert option.group(1) == default, (
         f"src/README.md documents --log-level default {option.group(1)!r} but Settings.log_level "
         f"defaults to {default!r}. Make them agree (#96)."
+    )
+
+
+def test_xql_troubleshooting_poll_cap_matches_code() -> None:
+    """Regression for #144: the troubleshooting bullet claimed 30 s (15 × 2 s) while the
+    poll loop runs _MAX_POLL_ATTEMPTS × _POLL_INTERVAL_SECONDS (60 × 2 s = 120 s), and a
+    normal tools/call is stopped earlier by cortex_call_deadline_s. Derive the expected
+    numbers from the code so the bullet cannot drift silently again.
+    """
+    attempts = xql_query._MAX_POLL_ATTEMPTS
+    interval_s = xql_query._POLL_INTERVAL_SECONDS
+    poll_cap_s = attempts * interval_s
+    deadline_s = Settings.model_fields["cortex_call_deadline_s"].default
+
+    readme = README.read_text(encoding="utf-8")
+    bullet = re.search(r"^\*\*XQL query times out\*\* — (.+)$", readme, re.MULTILINE)
+    assert bullet, "README.md has no 'XQL query times out' troubleshooting bullet to guard"
+    text = bullet.group(1)
+
+    expected_poll = f"polls up to {poll_cap_s} seconds ({attempts} attempts × {interval_s} s)"
+    assert expected_poll in text, (
+        f"README.md troubleshooting says {text!r} but xql_query polls "
+        f"{attempts} × {interval_s} s = {poll_cap_s} s (#144)."
+    )
+
+    expected_deadline = f"`CORTEX_MCP_CALL_DEADLINE_S` (default {deadline_s:g} s)"
+    assert expected_deadline in text, (
+        f"README.md troubleshooting must name {expected_deadline} as the effective tools/call "
+        f"bound (Settings.cortex_call_deadline_s default is {deadline_s:g}) (#144)."
     )

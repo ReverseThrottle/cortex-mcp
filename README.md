@@ -1043,6 +1043,6 @@ cortex-mcp/
 
 **`update` command fails** — Confirm the API credentials have permission to call the MCP download endpoint and that the target folder exists and is writable.
 
-**XQL query times out** — The server polls up to 30 seconds (15 × 2 s). For long-running queries, reduce scope with tighter filters or a shorter timeframe.
+**XQL query times out** — The server polls up to 120 seconds (60 attempts × 2 s), but a normal `tools/call` stops earlier at `CORTEX_MCP_CALL_DEADLINE_S` (default 45 s). For long-running queries, reduce scope with tighter filters or a shorter timeframe.
 
 **Debugging** — Set `LOG_LEVEL=DEBUG` for verbose output, or connect with the MCP Inspector for interactive tool testing.
