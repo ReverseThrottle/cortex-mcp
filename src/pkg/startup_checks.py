@@ -13,10 +13,43 @@ from pkg.tool_classification import (
     catalog_classifications,
     catalog_operation_ids,
 )
+from pkg.util import csv_list
 
 logger = logging.getLogger("Cortex MCP")
 
 _STATELESS_TRANSPORT = "streamable-http"
+
+
+def check_http_transport_security(config: Settings, transport: str) -> None:
+    """Require bearer auth on streamable-http unless explicitly opted out with concrete hosts."""
+    if transport != _STATELESS_TRANSPORT:
+        return
+    token = config.mcp_auth_token.strip()
+    if token:
+        return
+    hosts = csv_list(config.mcp_allowed_hosts)
+    if not hosts or any("*" in h or "?" in h for h in hosts):
+        if config.mcp_allow_unauthenticated_http:
+            raise ValueError(
+                "MCP_ALLOW_UNAUTHENTICATED_HTTP=true cannot be combined with an empty or wildcard "
+                "MCP_ALLOWED_HOSTS (such as '*'): FastMCP treats an Origin matching Host as same-origin, "
+                "exposing unauthenticated HTTP to browser DNS rebinding. Set MCP_AUTH_TOKEN or list "
+                "explicit hostnames in MCP_ALLOWED_HOSTS."
+            )
+        raise ValueError(
+            "MCP_AUTH_TOKEN is required when MCP_TRANSPORT=streamable-http. Set MCP_AUTH_TOKEN to a strong "
+            "bearer secret (or set MCP_ALLOW_UNAUTHENTICATED_HTTP=true with explicit non-wildcard "
+            "MCP_ALLOWED_HOSTS for trusted local/proxy environments)."
+        )
+    if not config.mcp_allow_unauthenticated_http:
+        raise ValueError(
+            "MCP_AUTH_TOKEN is required when MCP_TRANSPORT=streamable-http. Set MCP_AUTH_TOKEN to a strong "
+            "bearer secret, or set MCP_ALLOW_UNAUTHENTICATED_HTTP=true to allow unauthenticated HTTP intentionally."
+        )
+    logger.warning(
+        "MCP_AUTH_TOKEN is not set — MCP_ALLOW_UNAUTHENTICATED_HTTP=true is active; "
+        "this server is reachable over the network with no client authentication."
+    )
 
 
 def check_write_confirmation(config: Settings, transport: str) -> None:
