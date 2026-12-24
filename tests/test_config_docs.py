@@ -15,11 +15,13 @@ the README tool-count guard in tests/test_server_registration.py (issue #48):
 pin the measured source of truth against the published docs.
 """
 
+import argparse
 import re
 from pathlib import Path
 
 import pytest
 
+import cli
 from config.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,3 +103,28 @@ def test_cli_log_level_help_default_matches_docs() -> None:
         f"src/README.md documents --log-level default {option.group(1)!r} but Settings.log_level "
         f"defaults to {default!r}. Make them agree (#96)."
     )
+
+
+def test_cli_update_help_names_the_configured_default_folder(monkeypatch) -> None:
+    """Regression for #150: the update command and its --folder help named a
+
+    nonexistent ``remote_tools`` folder while the actual configured default is
+    ``src/usecase/remote_components``. Pin both help surfaces to the Settings
+    default so the name cannot drift from the folder the updater actually uses.
+    """
+    monkeypatch.delenv("CORTEX_MCP_UPDATE_FOLDER", raising=False)
+    monkeypatch.setattr(cli, "config", Settings())
+
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers()
+    cli.setup_commands(subparsers)
+    update = subparsers.choices["update"]
+
+    default_folder = Settings.model_fields["update_folder"].default
+    # argparse wraps long help text mid-path, so strip all whitespace before pinning.
+    listing_help = re.sub(r"\s+", "", parser.format_help())
+    update_help = re.sub(r"\s+", "", update.format_help())
+    assert Path(default_folder).name in listing_help
+    assert default_folder in update_help
+    assert "remote_tools" not in listing_help
+    assert "remote_tools" not in update_help
