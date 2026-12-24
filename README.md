@@ -177,8 +177,6 @@ All configuration is via environment variables (or a `.env` file in the project 
 | Variable | Default | Description |
 |---|---|---|
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL` |
-| `LOG_ENABLE_UVICORN_ACCESS_LOGS` | `true` | Toggle uvicorn HTTP access logs |
-| `MAX_OBJECTS_TO_RETRIEVE` | `50` | Default page size for list operations |
 | `CORTEX_MCP_RESPONSE_ERROR_MAX_SIZE` | `1000` | Max characters of error detail returned to the LLM |
 | `CORTEX_MCP_MAX_RETRIES` | `3` | Extra attempts after the first request when the Cortex call fails to connect, returns HTTP 429 or 503, or times out reading a read-only route |
 | `CORTEX_MCP_TIMEOUT_S` | `20` | Seconds for one Cortex HTTP attempt (connect, write, and read) |

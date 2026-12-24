@@ -71,10 +71,7 @@ class Settings(BaseSettings):
     broker_url: str = Field("", validation_alias="CORTEX_MCP_BROKER_URL")
     broker_factory_password: str = Field("", validation_alias="CORTEX_MCP_BROKER_FACTORY_PASSWORD")
 
-    max_objects_to_retrieve: int = Field(50, validation_alias="MAX_OBJECTS_TO_RETRIEVE")
-
     # --- Log Settings ---
-    log_enable_uvicorn_access_logs: bool = Field(True, validation_alias="LOG_ENABLE_UVICORN_ACCESS_LOGS")
     log_level: str = Field("INFO", validation_alias="LOG_LEVEL")
 
     # This configuration tells Pydantic to:
