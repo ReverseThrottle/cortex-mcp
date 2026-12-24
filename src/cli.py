@@ -306,11 +306,7 @@ def verify_archive_sha256(
             hasher.update(chunk)
     actual = hasher.hexdigest().lower()
 
-    expected = (
-        (expected_sha256 if expected_sha256 is not None else os.environ.get("CORTEX_MCP_UPDATE_SHA256", ""))
-        .strip()
-        .lower()
-    )
+    expected = (expected_sha256 if expected_sha256 is not None else config.update_sha256).strip().lower()
     if expected:
         if len(expected) != 64 or not all(c in "0123456789abcdef" for c in expected):
             raise ValueError("Invalid --expected-sha256 format: must be a 64-character hexadecimal SHA-256 digest.")
