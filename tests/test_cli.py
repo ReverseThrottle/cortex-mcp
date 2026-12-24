@@ -434,8 +434,8 @@ async def test_update_exits_non_zero_on_invalid_zip(isolated_env, monkeypatch, t
 
 
 @pytest.mark.asyncio
-async def test_update_exits_non_zero_when_remote_tools_missing_from_zip(isolated_env, monkeypatch, tmp_path, caplog):
-    zip_path = tmp_path / "no-remote-tools.zip"
+async def test_update_exits_non_zero_when_expected_folder_missing_from_zip(isolated_env, monkeypatch, tmp_path, caplog):
+    zip_path = tmp_path / "no-remote-components.zip"
     with zipfile.ZipFile(zip_path, "w") as archive:
         archive.writestr("somewhere_else/tool.yml", "data")
 
@@ -447,7 +447,7 @@ async def test_update_exits_non_zero_when_remote_tools_missing_from_zip(isolated
         with pytest.raises(SystemExit) as caught:
             await cli.update_tools(_args(folder=str(tmp_path)))
     assert caught.value.code == 1
-    assert "Could not find remote_tools directory at expected path" in caplog.text
+    assert f"Could not find {cli.REMOTE_DIR.name} directory at expected path" in caplog.text
     assert not zip_path.exists()
 
 
@@ -475,7 +475,7 @@ async def test_update_exits_non_zero_when_replace_fails_and_backup_is_restored(
     isolated_env, monkeypatch, tmp_path, caplog
 ):
     """A rolled-back update restored the old folder but must still exit 1 (issue #57)."""
-    target = tmp_path / "remote_tools"
+    target = tmp_path / cli.REMOTE_DIR.name
     target.mkdir()
     (target / "old.yml").write_text("old")
     zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
@@ -507,7 +507,7 @@ async def test_update_exits_non_zero_when_replace_fails_and_backup_is_restored(
 
 @pytest.mark.asyncio
 async def test_update_success_keeps_exit_zero(isolated_env, monkeypatch, tmp_path, caplog):
-    target = tmp_path / "remote_tools"
+    target = tmp_path / cli.REMOTE_DIR.name
     target.mkdir()
     (target / "old.yml").write_text("old")
     zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
@@ -523,7 +523,10 @@ async def test_update_success_keeps_exit_zero(isolated_env, monkeypatch, tmp_pat
     assert not (target / "old.yml").exists()
     assert list(tmp_path.glob("*_backup_*")) == []
     assert not os.path.exists(zip_path)
-    assert "remote_tools update process complete." in caplog.text
+    assert f"{cli.REMOTE_DIR.name} update process complete." in caplog.text
+    assert f"Backing up existing {cli.REMOTE_DIR.name} to:" in caplog.text
+    assert f"Successfully replaced {cli.REMOTE_DIR.name} directory at:" in caplog.text
+    assert f"Listing contents of the updated {cli.REMOTE_DIR.name} directory..." in caplog.text
 
 
 def test_main_cli_exits_non_zero_when_update_fails(isolated_env, monkeypatch, tmp_path):
@@ -555,7 +558,7 @@ def test_main_cli_exits_non_zero_when_update_fails(isolated_env, monkeypatch, tm
 
 
 def test_main_cli_update_success_exits_zero(isolated_env, monkeypatch, tmp_path):
-    target = tmp_path / "remote_tools"
+    target = tmp_path / cli.REMOTE_DIR.name
     target.mkdir()
     zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
 
@@ -635,7 +638,7 @@ def test_safe_extract_rejects_spoofed_file_size_bomb_and_too_many_members(tmp_pa
 async def test_update_sha256_verification_contract(isolated_env, monkeypatch, tmp_path, caplog):
     import hashlib
 
-    target = tmp_path / "remote_tools"
+    target = tmp_path / cli.REMOTE_DIR.name
     target.mkdir()
     zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
     digest = hashlib.sha256(Path(zip_path).read_bytes()).hexdigest()

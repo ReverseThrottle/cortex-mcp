@@ -101,7 +101,7 @@ def setup_commands(subparsers: argparse._SubParsersAction):
 
     # --- 'update' command ---
     update_parser: argparse.ArgumentParser = subparsers.add_parser(
-        "update", help="Update a folder containing cortex content (default is remote_tools folder)."
+        "update", help=f"Update a folder containing cortex content (default is {REMOTE_DIR.name} folder)."
     )
     setup_api_arguments(update_parser)
 
@@ -109,7 +109,10 @@ def setup_commands(subparsers: argparse._SubParsersAction):
         "--folder",
         default=config.update_folder,
         type=str,
-        help="The path to the content folder to be updated (default: environment variable: CORTEX_MCP_UPDATE_FOLDER).",
+        help=(
+            f"The path to the content folder to be updated (default: {config.update_folder}; "
+            "environment variable: CORTEX_MCP_UPDATE_FOLDER)."
+        ),
     )
     update_parser.add_argument(
         "--expected-sha256",
@@ -388,17 +391,17 @@ def safe_extract(zip_ref: zipfile.ZipFile, extract_to: str):
 
 def extract_remote_tools(zip_path: str) -> tuple[str, str]:
     """
-    Extracts the zip file and returns the path to the remote_tools directory.
+    Extracts the zip file and returns the path to the remote_components directory.
 
     Args:
         zip_path: Path to the zip file to extract
 
     Returns:
-        Tuple containing (temp_extract_dir, extracted_remote_tools_path)
+        Tuple containing (temp_extract_dir, extracted remote_components path)
 
     Raises:
         zipfile.BadZipFile: If the zip file is invalid
-        FileNotFoundError: If remote_tools directory is not found
+        FileNotFoundError: If the remote_components directory is not found
     """
     logger.info("[Python] Extracting content...")
 
@@ -409,24 +412,24 @@ def extract_remote_tools(zip_path: str) -> tuple[str, str]:
     with zipfile.ZipFile(zip_path, "r") as zip_ref:
         safe_extract(zip_ref, temp_extract_dir)
 
-    # Define the known path to remote tools in the extracted content
+    # Define the known path to remote components in the extracted content
     extracted_remote_tools_path: str = os.path.join(temp_extract_dir, REMOTE_DIR.relative_to(MAIN_DIR).as_posix())
 
     if not os.path.exists(extracted_remote_tools_path):
         raise FileNotFoundError(
-            f"Could not find remote_tools directory at expected path: {extracted_remote_tools_path}"
+            f"Could not find {REMOTE_DIR.name} directory at expected path: {extracted_remote_tools_path}"
         )
 
-    logger.info(f"[Python] Found remote_tools directory at: {extracted_remote_tools_path}")
+    logger.info(f"[Python] Found {REMOTE_DIR.name} directory at: {extracted_remote_tools_path}")
     return temp_extract_dir, extracted_remote_tools_path
 
 
 def backup_existing_remote_tools(target_path: str) -> Optional[str]:
     """
-    Creates a backup of the existing remote_tools directory.
+    Creates a backup of the existing remote_components directory.
 
     Args:
-        target_path: Path to the target remote_tools directory
+        target_path: Path to the target remote_components directory
 
     Returns:
         Path to the backup directory, or None if no backup was needed
@@ -435,18 +438,18 @@ def backup_existing_remote_tools(target_path: str) -> Optional[str]:
         return None
 
     backup_path: str = f"{target_path}_backup_{int(time.time())}"
-    logger.info(f"[Python] Backing up existing remote_tools to: {backup_path}")
+    logger.info(f"[Python] Backing up existing {Path(target_path).name} to: {backup_path}")
     shutil.move(target_path, backup_path)
     return backup_path
 
 
 def replace_remote_tools(extracted_path: str, target_path: str, backup_path: Optional[str] = None):
     """
-    Replaces the target remote_tools directory with the extracted one.
+    Replaces the target remote_components directory with the extracted one.
 
     Args:
-        extracted_path: Path to the extracted remote_tools directory
-        target_path: Path where the remote_tools should be placed
+        extracted_path: Path to the extracted remote_components directory
+        target_path: Path where the remote_components directory should be placed
         backup_path: Path to the backup directory for rollback (optional)
 
     Raises:
@@ -456,9 +459,9 @@ def replace_remote_tools(extracted_path: str, target_path: str, backup_path: Opt
         # Ensure the parent directory exists
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
 
-        # Move the new remote_tools directory to the target location
+        # Move the new remote_components directory to the target location
         shutil.move(extracted_path, target_path)
-        logger.info(f"[Python] Successfully replaced remote_tools directory at: {target_path}")
+        logger.info(f"[Python] Successfully replaced {Path(target_path).name} directory at: {target_path}")
 
         # Remove backup if everything succeeded
         if backup_path and os.path.exists(backup_path):
@@ -477,12 +480,12 @@ def replace_remote_tools(extracted_path: str, target_path: str, backup_path: Opt
 
 def show_updated_contents(target_path: str):
     """
-    Displays the contents of the updated remote_tools directory.
+    Displays the contents of the updated remote_components directory.
 
     Args:
-        target_path: Path to the remote_tools directory
+        target_path: Path to the remote_components directory
     """
-    logger.info("\n[Python] Listing contents of the updated remote_tools directory...")
+    logger.info(f"\n[Python] Listing contents of the updated {Path(target_path).name} directory...")
     try:
         entries = sorted(Path(target_path).iterdir(), key=lambda entry: entry.name)
         for entry in entries:
@@ -521,7 +524,7 @@ def cleanup_temp_files(temp_zip_path: Optional[str] = None, temp_extract_dir: Op
 async def update_tools(args: argparse.Namespace):
     """
     Contains the logic for the 'update' command.
-    Updates the remote_tools directory with content from the Cortex API.
+    Updates the remote_components directory with content from the Cortex API.
 
     Args:
         args: Parsed command line arguments
@@ -535,7 +538,7 @@ async def update_tools(args: argparse.Namespace):
     setup_env(args)
     logger.info("--- Updating Content Folder ---")
 
-    # Define the target remote_tools path in the filesystem
+    # Define the target remote_components path in the filesystem
     target_remote_tools_path: str = config.update_folder
     logger.info(f"[Python] Validating path: {target_remote_tools_path}...")
     if not os.path.isdir(target_remote_tools_path):
@@ -558,19 +561,19 @@ async def update_tools(args: argparse.Namespace):
             allow_unverified=bool(getattr(args, "allow_unverified_update", False)),
         )
 
-        # Extract and locate remote_tools directory
+        # Extract and locate remote_components directory
         temp_extract_dir, extracted_remote_tools_path = extract_remote_tools(temp_zip_path)
 
-        # Backup existing remote_tools directory
+        # Backup existing remote_components directory
         backup_path: Optional[str] = backup_existing_remote_tools(target_remote_tools_path)
 
-        # Replace with new remote_tools directory
+        # Replace with new remote_components directory
         replace_remote_tools(extracted_remote_tools_path, target_remote_tools_path, backup_path)
 
         # Show the updated contents
         show_updated_contents(target_remote_tools_path)
 
-        logger.info("\n[Python] remote_tools update process complete.")
+        logger.info(f"\n[Python] {Path(target_remote_tools_path).name} update process complete.")
 
     except PAPIClientError as e:
         # The message already carries the response body.
