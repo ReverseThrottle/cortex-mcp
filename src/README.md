@@ -19,6 +19,13 @@ This CLI provides three main commands:
 - `update`: Update cortex content tools from the Cortex API  
 - `version`: Display the current version of the Cortex MCP Server
 
+## Installation
+
+See the root [README Quickstart](../README.md#quickstart) for prerequisites and full setup. Two install paths are supported:
+
+- **Local / Poetry:** install dependencies with `poetry install`, copy `.env.example` to `.env`, and run the CLI with `poetry run python src/cli.py start`.
+- **Docker (recommended):** run the published image `ghcr.io/reversethrottle/cortex-mcp:latest` with `docker run --env-file /path/to/.env -i --rm ghcr.io/reversethrottle/cortex-mcp:latest`, or build it from this repo with `docker build -t cortex-mcp .`.
+
 ## Commands
 
 ### start
