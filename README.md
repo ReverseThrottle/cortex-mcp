@@ -958,7 +958,7 @@ async def my_custom_tool(ctx: Context, asset_id: str) -> str:
 
 class MyToolModule(BaseModule):
     def register_tools(self):
-        self._add_tool(my_custom_tool)
+        self._add_tool(my_custom_tool, side_effect="read")
 
     def register_resources(self):
         pass
@@ -966,6 +966,8 @@ class MyToolModule(BaseModule):
     def __init__(self, mcp: FastMCP):
         super().__init__(mcp)
 ```
+
+`_add_tool` requires a side-effect class. Pass `side_effect=` with one of `read` (read-only lookup), `action` (starts a Cortex action), `write` (changes tenant state), or `secret` (returns secret or credential material). The class decides registration, the MCP annotations published to clients, and whether write confirmation is required; a missing class fails closed — the module is skipped with only a startup log line and the tool is not registered. Builtin tool names are pre-registered in `HANDWRITTEN_SIDE_EFFECTS`, so builtin modules can omit `side_effect=`, but a custom tool must pass it.
 
 3. Restart the server — the tool appears automatically.
 
@@ -1041,7 +1043,7 @@ cortex-mcp/
 
 **`Cortex API did not respond within …`** — The upstream attempt hit `CORTEX_MCP_TIMEOUT_S`, or the whole tool call hit `CORTEX_MCP_CALL_DEADLINE_S`. Report and search reads are not retried after a read timeout. Narrow the query, or raise both this server's deadline and the gateway's `MCP_REQUEST_TIMEOUT_MS` together.
 
-**Tool not appearing in the AI client** — Check the server logs for registration errors. Confirm the module class inherits from `BaseModule` and calls `super().__init__(mcp)`.
+**Tool not appearing in the AI client** — Check the server logs for registration errors. Confirm the module class inherits from `BaseModule`, calls `super().__init__(mcp)`, and passes `side_effect=` to `_add_tool`.
 
 **`update` command fails** — Confirm the API credentials have permission to call the MCP download endpoint and that the target folder exists and is writable.
 
