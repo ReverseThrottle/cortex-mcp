@@ -23,6 +23,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from entities.llm_config import LLM_FORMATTING_BASE_INSTRUCTIONS
+from version import __version__
 
 _SESSION_HEADER = "mcp-session-id"
 _INIT_METHODS = frozenset({"initialize", "session.initialize"})
@@ -154,6 +155,7 @@ class PortkeySessionAdapter:
         path: str,
         auth_token: str = "",
         *,
+        handshake_capabilities: Callable[[str], Mapping[str, Any]],
         idle_timeout: float = _DEFAULT_IDLE_TIMEOUT,
         max_sessions: int = _DEFAULT_MAX_SESSIONS,
         clock: Callable[[], float] | None = None,
@@ -165,6 +167,7 @@ class PortkeySessionAdapter:
         self.app = app
         self.path = path
         self.auth_token = auth_token
+        self._handshake_capabilities = handshake_capabilities
         self._idle_timeout = idle_timeout
         self._max_sessions = max_sessions
         self._clock = time.monotonic if clock is None else clock
@@ -260,14 +263,15 @@ class PortkeySessionAdapter:
         protocol = requested_version if requested_version in HANDSHAKE_PROTOCOL_VERSIONS else LATEST_HANDSHAKE_VERSION
         session_id = uuid4().hex
         self._remember(session_id)
+        capabilities = dict(self._handshake_capabilities(protocol))
         response = json.dumps(
             {
                 "jsonrpc": "2.0",
                 "id": body.get("id"),
                 "result": {
                     "protocolVersion": protocol,
-                    "serverInfo": {"name": "Cortex MCP Server", "version": "2.0.0"},
-                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "Cortex MCP Server", "version": __version__},
+                    "capabilities": capabilities,
                     "instructions": LLM_FORMATTING_BASE_INSTRUCTIONS,
                 },
             }
