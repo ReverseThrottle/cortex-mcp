@@ -15,11 +15,13 @@ the README tool-count guard in tests/test_server_registration.py (issue #48):
 pin the measured source of truth against the published docs.
 """
 
+import argparse
 import re
 from pathlib import Path
 
 import pytest
 
+import cli
 from config.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,4 +102,45 @@ def test_cli_log_level_help_default_matches_docs() -> None:
     assert option.group(1) == default, (
         f"src/README.md documents --log-level default {option.group(1)!r} but Settings.log_level "
         f"defaults to {default!r}. Make them agree (#96)."
+    )
+
+
+def _cli_flags() -> list[tuple[str, str]]:
+    """Every --flag registered per subcommand, from the parser src/cli.py builds."""
+    parser = argparse.ArgumentParser(prog="mcp_cli")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    cli.setup_commands(subparsers)
+    assert {"start", "update"} <= set(
+        subparsers.choices
+    ), f"setup_commands() no longer registers the expected subcommands: {sorted(subparsers.choices)}"
+    flags: list[tuple[str, str]] = []
+    for command, subparser in subparsers.choices.items():
+        for action in subparser._actions:
+            if isinstance(action, argparse._HelpAction):
+                continue
+            flags.extend((command, option) for option in action.option_strings)
+    assert flags, "src/cli.py exposes no subcommand flags; the guard would pass vacuously"
+    return sorted(flags)
+
+
+_CLI_FLAGS = _cli_flags()
+
+
+@pytest.mark.parametrize(
+    ("command", "flag"),
+    _CLI_FLAGS,
+    ids=[f"{command} {flag}" for command, flag in _CLI_FLAGS],
+)
+def test_cli_flag_is_documented(command: str, flag: str) -> None:
+    """Regression for #146: src/README.md omitted --key-type, which src/cli.py
+    registers on both start and update.
+
+    Derive the flag list from the parser setup_commands() builds so a new CLI
+    flag cannot ship undocumented in src/README.md again.
+    """
+    src_readme = SRC_README.read_text(encoding="utf-8")
+    assert re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", src_readme), (
+        f"src/cli.py registers {flag} on the {command} subcommand but src/README.md "
+        f"does not mention it. Document {flag} in src/README.md's {command} options "
+        f"and its environment-variable fallback, if any."
     )
