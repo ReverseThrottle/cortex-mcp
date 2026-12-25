@@ -44,13 +44,6 @@ def create_mcp_lifespan(api_key: Optional[str] = None, api_key_id: Optional[str]
 
             context = MCPContext(auth_headers={"Authorization": api_key, "X-XDR-AUTH-ID": api_key_id})
 
-            # Register dynamic tools
-            try:
-                logger.info("Registered tools).")
-            except Exception as e:
-                logger.exception(f"Error registering tools: {e}")
-                raise Exception(f"Failed to register tools: {e}") from e
-
             yield context
         except Exception as e:
             logger.exception(f"Error during mcp server initialization: {e}")
