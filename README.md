@@ -211,6 +211,7 @@ These settings stay on the server. They are not tool parameters, and the MCP bea
 | Variable | Default | Description |
 |---|---|---|
 | `CORTEX_MCP_UPDATE_FOLDER` | `src/usecase/remote_components` | Folder the `update` CLI command refreshes with Cortex-managed remote components. `--folder` overrides it for one run. The folder is fully replaced on every update. |
+| `CORTEX_MCP_UPDATE_SHA256` | unset | 64-character hex SHA-256 the `update` archive must match. `--expected-sha256` overrides it for one run. Without a digest, `update` refuses to extract unless `--allow-unverified-update` is passed. |
 
 ---
 

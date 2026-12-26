@@ -23,6 +23,7 @@ _ENV_KEYS = (
     "CORTEX_MCP_PAPI_URL",
     "LOG_LEVEL",
     "CORTEX_MCP_UPDATE_FOLDER",
+    "CORTEX_MCP_UPDATE_SHA256",
 )
 
 
@@ -664,6 +665,47 @@ async def test_update_sha256_verification_contract(isolated_env, monkeypatch, tm
     zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
     await cli.update_tools(_args(folder=str(target), expected_sha256=digest, allow_unverified_update=False))
     assert (target / "new.yml").read_text() == "new"
+
+
+@pytest.mark.asyncio
+async def test_update_sha256_env_fallback_and_flag_override(isolated_env, monkeypatch, tmp_path):
+    import hashlib
+
+    target = tmp_path / "remote_tools"
+    target.mkdir()
+
+    async def fake_download():
+        return zip_path
+
+    monkeypatch.setattr(cli, "download_update_package", fake_download)
+
+    # CORTEX_MCP_UPDATE_SHA256 alone verifies when --expected-sha256 is omitted.
+    zip_path = _write_update_zip(tmp_path, {"new.yml": "from-env"})
+    digest = hashlib.sha256(Path(zip_path).read_bytes()).hexdigest()
+    monkeypatch.setenv("CORTEX_MCP_UPDATE_SHA256", digest)
+    await cli.update_tools(_args(folder=str(target), expected_sha256=None, allow_unverified_update=False))
+    assert (target / "new.yml").read_text() == "from-env"
+
+    # --expected-sha256 overrides a disagreeing env var for one run.
+    zip_path = _write_update_zip(tmp_path, {"new.yml": "from-flag"})
+    digest = hashlib.sha256(Path(zip_path).read_bytes()).hexdigest()
+    monkeypatch.setenv("CORTEX_MCP_UPDATE_SHA256", "0" * 64)
+    await cli.update_tools(_args(folder=str(target), expected_sha256=digest, allow_unverified_update=False))
+    assert (target / "new.yml").read_text() == "from-flag"
+
+
+def test_update_sha256_fallback_comes_from_settings(monkeypatch, tmp_path):
+    import hashlib
+
+    # Settings captures the env var; the later verification must use that
+    # captured value rather than reading os.environ again (#156).
+    zip_path = _write_update_zip(tmp_path, {"new.yml": "new"})
+    digest = hashlib.sha256(Path(zip_path).read_bytes()).hexdigest()
+    monkeypatch.setenv("CORTEX_MCP_UPDATE_SHA256", digest)
+    monkeypatch.setattr(cli, "config", reload_config())
+    monkeypatch.delenv("CORTEX_MCP_UPDATE_SHA256")
+
+    assert cli.verify_archive_sha256(zip_path, expected_sha256=None, allow_unverified=False) == digest
 
 
 def test_show_updated_contents_pure_python_on_win32_with_shell_metacharacters(tmp_path, monkeypatch, caplog):

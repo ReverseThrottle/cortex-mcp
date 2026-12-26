@@ -84,6 +84,7 @@ class Settings(BaseSettings):
 
     # --- Update Settings ---
     update_folder: str = Field(REMOTE_DIR.as_posix(), validation_alias="CORTEX_MCP_UPDATE_FOLDER")
+    update_sha256: str = Field("", validation_alias="CORTEX_MCP_UPDATE_SHA256")
 
     @field_validator("write_confirmation", mode="before")
     @classmethod
