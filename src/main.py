@@ -44,8 +44,6 @@ from version import __version__
 
 logger = logging.getLogger("Cortex MCP")
 
-mcp = FastMCP()
-
 
 async def shutdown(sig: signal.Signals, loop: asyncio.AbstractEventLoop):
     """
