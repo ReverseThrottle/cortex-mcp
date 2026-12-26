@@ -102,10 +102,17 @@ async def test_http_startup_dispatches_stateless_kwargs(startup_env, monkeypatch
     assert kwargs["allowed_hosts"] == ["127.0.0.1", "localhost", "cortex.example"]
     assert kwargs["allowed_origins"] == ["https://console.example", "https://ops.example"]
     middleware = kwargs["middleware"]
-    expected = main.streamable_http_middleware("/mcp", "dummy-bearer")
-    assert [(m.cls, m.kwargs) for m in middleware] == [(m.cls, m.kwargs) for m in expected]
+    expected = main.streamable_http_middleware("/mcp", server, "dummy-bearer")
+    assert [m.cls for m in middleware] == [m.cls for m in expected]
     assert [m.cls for m in middleware] == [PortkeySessionAdapter, ModernProtocolHeaderMiddleware]
-    assert middleware[0].kwargs == {"path": "/mcp", "auth_token": "dummy-bearer"}
+    actual_adapter = middleware[0].kwargs
+    expected_adapter = expected[0].kwargs
+    assert set(actual_adapter) == set(expected_adapter)
+    assert actual_adapter["path"] == "/mcp"
+    assert actual_adapter["auth_token"] == "dummy-bearer"
+    assert actual_adapter["handshake_capabilities"]("2025-11-25") == expected_adapter["handshake_capabilities"](
+        "2025-11-25"
+    )
 
 
 @pytest.mark.asyncio

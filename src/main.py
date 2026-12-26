@@ -13,7 +13,9 @@ import asyncio
 import logging
 import signal
 import sys
+from collections.abc import Callable, Mapping
 from functools import partial
+from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.server.providers.openapi.routing import MCPType
@@ -75,7 +77,28 @@ async def shutdown(sig: signal.Signals, loop: asyncio.AbstractEventLoop):
     loop.stop()
 
 
-def streamable_http_middleware(path: str, auth_token: str = "") -> list[Middleware]:
+def _handshake_capabilities_for(mcp: FastMCP) -> Callable[[str], Mapping[str, Any]]:
+    """Return the capabilities the app advertises for a negotiated protocol era.
+
+    Derived from the low-level server's handler set and notification options,
+    so the adapter tracks FastMCP capability changes instead of duplicating
+    them. The legacy initialize path negotiates only handshake versions; the
+    protocol version is passed through so a modern era would derive its own
+    listChanged/subscribe flags too.
+    """
+    low_level = mcp._mcp_server
+
+    def capabilities(protocol_version: str) -> Mapping[str, Any]:
+        advertised = low_level.get_capabilities(
+            notification_options=low_level.notification_options,
+            protocol_version=protocol_version,
+        )
+        return advertised.model_dump(by_alias=True, mode="json", exclude_none=True)
+
+    return capabilities
+
+
+def streamable_http_middleware(path: str, mcp: FastMCP, auth_token: str = "") -> list[Middleware]:
     """Middleware in front of the stateless Streamable HTTP handler.
 
     The adapter is outside the protocol-header check. Host and origin
@@ -83,7 +106,12 @@ def streamable_http_middleware(path: str, auth_token: str = "") -> list[Middlewa
     not reach the adapter. The handler itself stays ``stateless_http``.
     """
     return [
-        Middleware(PortkeySessionAdapter, path=path, auth_token=auth_token),
+        Middleware(
+            PortkeySessionAdapter,
+            path=path,
+            auth_token=auth_token,
+            handshake_capabilities=_handshake_capabilities_for(mcp),
+        ),
         Middleware(ModernProtocolHeaderMiddleware),
     ]
 
@@ -165,7 +193,7 @@ async def async_main(transport: str):
         host_origin_protection=True,
         allowed_hosts=csv_list(config.mcp_allowed_hosts),
         allowed_origins=csv_list(config.mcp_allowed_origins),
-        middleware=streamable_http_middleware(config.mcp_path, auth_token),
+        middleware=streamable_http_middleware(config.mcp_path, mcp, auth_token),
     )
 
 
