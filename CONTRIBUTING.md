@@ -58,8 +58,6 @@ checks as CI (`ruff`, `black --check`, `isort --check`, `mypy src/`,
 ## Reporting bugs and security issues
 
 - **Regular bugs:** open a [GitHub issue](../../issues).
-- **Security issues:** this repo doesn't have a `SECURITY.md` yet — until
-  one is merged, please report security concerns via a
-  [GitHub issue](../../issues) marked clearly as security-sensitive, or
-  contact a maintainer directly rather than filing a public issue if the
-  report includes exploit details.
+- **Security issues:** **do not open a public GitHub issue.** Follow
+  [SECURITY.md](SECURITY.md) to report vulnerabilities privately via
+  GitHub Private Vulnerability Reporting.
