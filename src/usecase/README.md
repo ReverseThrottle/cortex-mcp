@@ -20,6 +20,9 @@ You can use Python to add more elaborate MCP components that require custom logi
 MCP components written in Python are defined in a Module. To add a module, follow these steps:
 1. Create a new Python file under `/custom_components` directory.
 2. Define a class that inherits from the base module class (`BaseModule`) with the necessary methods. See builtin modules under `builtin_components` for reference.
+
+   `_add_tool` requires a side-effect class. Pass `side_effect=` with one of `read` (read-only lookup), `action` (starts a Cortex action), `write` (changes tenant state), or `secret` (returns secret or credential material). The class decides registration, the MCP annotations published to clients, and whether write confirmation is required; a missing class fails closed — the module is skipped with only a startup log line and the tool is not registered. Builtin tool names are pre-registered in `HANDWRITTEN_SIDE_EFFECTS`, so builtin modules can omit `side_effect=`, but a custom tool must pass it.
+
 3. The MCP server will automatically collect the new MCP components.
 4. Test the new MCP component by adding an end-to-end test in the `tests/e2e` directory or run the MCP server.
 
