@@ -1,5 +1,5 @@
 import logging
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastmcp import Context, FastMCP
 from pydantic import Field
@@ -48,14 +48,14 @@ async def update_case(
         ),
     ],
     notes: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description="Free-text note to add to the case, e.g. 'Escalated to Tier 2 for further investigation'",
             default=None,
         ),
     ] = None,
     status: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description=(
                 "New case status. Built-in values: 'New', 'In Progress', 'Resolved' (case-insensitive). "
@@ -65,17 +65,17 @@ async def update_case(
         ),
     ] = None,
     assigned_user: Annotated[
-        Optional[str], Field(description="Email address of the Cortex user to assign the case to", default=None)
+        str | None, Field(description="Email address of the Cortex user to assign the case to", default=None)
     ] = None,
     severity: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description="New severity level: low, medium, high, critical. Pass an empty string to clear the severity.",
             default=None,
         ),
     ] = None,
     resolve_reason: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description=(
                 "Resolution reason; required when status is 'Resolved'. Built-in values include 'Resolved - Known Issue', "
@@ -86,7 +86,7 @@ async def update_case(
         ),
     ] = None,
     resolve_comment: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description="Free-text comment added when resolving the case. Only applies when status is 'Resolved'.",
             default=None,

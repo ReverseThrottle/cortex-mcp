@@ -22,13 +22,16 @@ tests/test_server_registration.py (issue #48): pin the measured source of
 truth against the published docs.
 """
 
+import argparse
 import ast
 import re
+import sys
 from functools import cache
 from pathlib import Path
 
 import pytest
 
+import cli
 from config.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +115,118 @@ def test_cli_log_level_help_default_matches_docs() -> None:
         f"src/README.md documents --log-level default {option.group(1)!r} but Settings.log_level "
         f"defaults to {default!r}. Make them agree (#96)."
     )
+
+
+def _cli_flags() -> list[tuple[str, str]]:
+    """Every --flag registered per subcommand, from the parser src/cli.py builds."""
+    parser = argparse.ArgumentParser(prog="mcp_cli")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    cli.setup_commands(subparsers)
+    assert {"start", "update"} <= set(
+        subparsers.choices
+    ), f"setup_commands() no longer registers the expected subcommands: {sorted(subparsers.choices)}"
+    flags: list[tuple[str, str]] = []
+    for command, subparser in subparsers.choices.items():
+        for action in subparser._actions:
+            if isinstance(action, argparse._HelpAction):
+                continue
+            flags.extend((command, option) for option in action.option_strings)
+    assert flags, "src/cli.py exposes no subcommand flags; the guard would pass vacuously"
+    return sorted(flags)
+
+
+def _cli_command_section(src_readme: str, command: str) -> str:
+    """Return the ``### <command>`` section body from ``src/README.md``.
+
+    Stops at the next ``## `` or ``### `` heading (or EOF) so flags documented
+    under another subcommand—or in later top-level sections such as Usage
+    Examples—cannot satisfy this subcommand's guard.
+    """
+    match = re.search(
+        rf"^### {re.escape(command)}[ \t]*(?:\r?\n|\Z)(.*?)(?=^#{{2,3}} |\Z)",
+        src_readme,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match, (
+        f"src/README.md has no '### {command}' section to check CLI flags against. "
+        f"Add a '### {command}' section under Commands in src/README.md, or update "
+        f"_cli_command_section() in tests/test_config_docs.py if src/README.md was "
+        f"restructured (for example, consolidating shared options into a shared block)."
+    )
+    return match.group(1)
+
+
+_CLI_FLAGS = _cli_flags()
+
+
+@pytest.mark.parametrize(
+    ("command", "flag"),
+    _CLI_FLAGS,
+    ids=[f"{command} {flag}" for command, flag in _CLI_FLAGS],
+)
+def test_cli_flag_is_documented(command: str, flag: str) -> None:
+    """Regression for #146: src/README.md omitted --key-type, which src/cli.py
+    registers on both start and update.
+
+    Derive the flag list from the parser setup_commands() builds and scope the
+    check to each subcommand's ``### <command>`` section so a flag dropped from
+    one subcommand cannot pass by still appearing elsewhere in src/README.md.
+    """
+    src_readme = SRC_README.read_text(encoding="utf-8")
+    section = _cli_command_section(src_readme, command)
+    assert re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", section), (
+        f"src/cli.py registers {flag} on the {command} subcommand but src/README.md's "
+        f"'### {command}' section does not mention it. Document {flag} under "
+        f"'### {command}' in src/README.md and note its environment-variable fallback, if any."
+    )
+
+
+def test_cli_flag_guard_scopes_to_subcommand_section(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Guard against reverting to a file-global search: a flag documented under
+    another subcommand (or a later top-level section) must not satisfy this one.
+    """
+    fake_readme = tmp_path / "README.md"
+    fake_readme.write_text(
+        "## Commands\n\n"
+        "### start\n"
+        "- `--key-type <TYPE>`: API key type\n\n"
+        "### update\n"
+        "- `--folder <PATH>`: Content folder\n\n"
+        "## Usage Examples\n\n"
+        "python src/cli.py update --key-type advanced\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "SRC_README", fake_readme)
+
+    # Present in start's own section.
+    test_cli_flag_is_documented("start", "--key-type")
+
+    # Present in start and Usage Examples, but missing from update's section.
+    with pytest.raises(AssertionError) as missing_in_update:
+        test_cli_flag_is_documented("update", "--key-type")
+    update_message = str(missing_in_update.value)
+    assert "--key-type" in update_message
+    assert "update" in update_message
+    assert "src/README.md" in update_message
+
+    # Present in update, but missing from start's section.
+    with pytest.raises(AssertionError) as missing_in_start:
+        test_cli_flag_is_documented("start", "--folder")
+    start_message = str(missing_in_start.value)
+    assert "--folder" in start_message
+    assert "start" in start_message
+    assert "src/README.md" in start_message
+
+    # Boundary check: --key must not match --key-type in the same section.
+    with pytest.raises(AssertionError):
+        test_cli_flag_is_documented("start", "--key")
+
+    # Missing heading gives an actionable failure naming the command and file.
+    with pytest.raises(AssertionError) as missing_section:
+        test_cli_flag_is_documented("deploy", "--key-type")
+    section_message = str(missing_section.value)
+    assert "deploy" in section_message
+    assert "src/README.md" in section_message
 
 
 @cache

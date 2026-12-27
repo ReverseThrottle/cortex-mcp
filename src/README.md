@@ -33,6 +33,7 @@ python src/cli.py start [OPTIONS]
 - `--api-key-secret-stdin`: Read the API key secret from standard input (one line; cannot be used with `MCP_TRANSPORT=stdio`)
 - `--api_key_secret <SECRET>`: (Deprecated) The API key secret; prefer `CORTEX_MCP_PAPI_AUTH_HEADER` or `--api-key-secret-stdin`
 - `--server-url <URL>`: The Cortex PAPI server URL
+- `--key-type <TYPE>`: API key type (choices: standard, advanced, default: standard; falls back to `CORTEX_MCP_PAPI_KEY_TYPE`)
 - `--log-level <LEVEL>`: Log level (choices: DEBUG, INFO, WARNING, ERROR, CRITICAL, default: INFO)
 
 ### update
@@ -49,6 +50,7 @@ python src/cli.py update [OPTIONS]
 - `--api-key-secret-stdin`: Read the API key secret from standard input (one line)
 - `--api_key_secret <SECRET>`: (Deprecated) The API key secret; prefer `CORTEX_MCP_PAPI_AUTH_HEADER` or `--api-key-secret-stdin`
 - `--server-url <URL>`: The Cortex PAPI server URL 
+- `--key-type <TYPE>`: API key type (choices: standard, advanced, default: standard; falls back to `CORTEX_MCP_PAPI_KEY_TYPE`)
 - `--folder <PATH>`: The path to the content folder to be updated (default: remote_components)
 - `--expected-sha256 <HEX>`: Expected SHA-256 hex digest of the update archive (or set `CORTEX_MCP_UPDATE_SHA256`)
 - `--allow-unverified-update`: Explicitly bypass SHA-256 verification when no digest is available
@@ -71,6 +73,7 @@ The following environment variables can be set instead of using command-line fla
 
 ### Optional Environment Variables
 - `LOG_LEVEL`: Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+- `CORTEX_MCP_PAPI_KEY_TYPE`: API key type (standard, advanced, default: standard). `advanced` sends `SHA256(key + nonce + timestamp)` instead of the raw key
 - `CORTEX_MCP_UPDATE_FOLDER`: Path to the content folder for updates
 
 ## Usage Examples
