@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any
 
 from fastmcp import Context, FastMCP
 from pydantic import Field
@@ -58,7 +58,7 @@ async def get_issues(
     search_from: Annotated[int, Field(description="Marker for pagination starting point", default=0)] = 0,
     search_to: Annotated[int, Field(description="Marker for pagination ending point", default=30)] = 30,
     sort: Annotated[
-        Optional[dict],
+        dict | None,
         Field(
             description="Dictionary of field and keyword to sort by. By default the sort is defined as observation time, desc"
         ),

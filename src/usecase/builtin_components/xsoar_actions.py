@@ -1,7 +1,7 @@
 import base64
 import binascii
 import logging
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal
 
 from fastmcp import Context, FastMCP
 from pydantic import Field
@@ -130,10 +130,10 @@ async def post_entry_upload_by_incident_id(
         ),
     ] = "utf-8",
     file_name: Annotated[str, Field(description="File name.", default="upload.txt")] = "upload.txt",
-    file_comment: Annotated[Optional[str], Field(description="Comment stored with the entry.", default=None)] = None,
-    is_note_entry: Annotated[Optional[str], Field(description="Whether the entry is a note.", default=None)] = None,
-    show_media_files: Annotated[Optional[str], Field(description="Whether to show media files.", default=None)] = None,
-    tags: Annotated[Optional[str], Field(description="Tags for the entry.", default=None)] = None,
+    file_comment: Annotated[str | None, Field(description="Comment stored with the entry.", default=None)] = None,
+    is_note_entry: Annotated[str | None, Field(description="Whether the entry is a note.", default=None)] = None,
+    show_media_files: Annotated[str | None, Field(description="Whether to show media files.", default=None)] = None,
+    tags: Annotated[str | None, Field(description="Tags for the entry.", default=None)] = None,
 ) -> str:
     """
     Side effects: this operation changes Cortex tenant state (POST /xsoar/public/v1/entry/upload/{incident_id}).
@@ -176,17 +176,17 @@ async def post_incident_upload_by_incident_id(
             default="utf-8",
         ),
     ] = "utf-8",
-    file_name: Annotated[Optional[str], Field(description="File name.", default=None)] = None,
-    file_comment: Annotated[Optional[str], Field(description="Comment to add to the file.", default=None)] = None,
+    file_name: Annotated[str | None, Field(description="File name.", default=None)] = None,
+    file_comment: Annotated[str | None, Field(description="Comment to add to the file.", default=None)] = None,
     field: Annotated[
-        Optional[str],
+        str | None,
         Field(
             description="Incident field that holds the attachment. Defaults to attachment when omitted.", default=None
         ),
     ] = None,
-    show_media_file: Annotated[Optional[bool], Field(description="Whether to show media files.", default=None)] = None,
+    show_media_file: Annotated[bool | None, Field(description="Whether to show media files.", default=None)] = None,
     last: Annotated[
-        Optional[bool],
+        bool | None,
         Field(
             description="When true, creates an investigation. Used when uploading after creating an incident.",
             default=None,
@@ -221,7 +221,7 @@ async def post_inv_playbook_task_complete(
     file_comment: Annotated[str, Field(description="Comment about the file.")],
     task_id: Annotated[str, Field(description="Task ID.")],
     task_input: Annotated[str, Field(description="Task input.")],
-    file_name: Annotated[Optional[str], Field(description="File name.", default=None)] = None,
+    file_name: Annotated[str | None, Field(description="File name.", default=None)] = None,
 ) -> str:
     """
     Side effects: this operation changes Cortex tenant state (POST /xsoar/public/v1/inv-playbook/task/complete).
