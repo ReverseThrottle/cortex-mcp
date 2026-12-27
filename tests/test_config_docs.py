@@ -259,6 +259,33 @@ def test_cli_flag_guard_scopes_to_subcommand_section(monkeypatch: pytest.MonkeyP
     assert "src/README.md" in section_message
 
 
+def _github_slug(heading: str) -> str:
+    """GitHub-style heading anchor: lowercase, drop punctuation, spaces to hyphens."""
+    slug = re.sub(r"[^\w -]", "", heading.strip().lower())
+    return slug.replace(" ", "-")
+
+
+def test_src_readme_toc_anchors_resolve() -> None:
+    """Regression for #151: src/README.md's TOC linked to a nonexistent #installation.
+
+    Every anchor in the Table of Contents must match a heading in the same file,
+    so a section that is renamed or removed cannot leave a dead TOC link behind.
+    """
+    text = SRC_README.read_text(encoding="utf-8")
+    toc = re.search(r"^## Table of Contents\s*$(.*?)(?=^## )", text, re.MULTILINE | re.DOTALL)
+    assert toc, "src/README.md has no Table of Contents section"
+    anchors = re.findall(r"\]\(#([^)]+)\)", toc.group(1))
+    assert anchors, "src/README.md Table of Contents has no anchor links"
+
+    headings = re.findall(r"^#{1,6}\s+(.+?)\s*#*\s*$", text, re.MULTILINE)
+    slugs = {_github_slug(heading) for heading in headings}
+    dead = [anchor for anchor in anchors if anchor not in slugs]
+    assert not dead, (
+        f"src/README.md Table of Contents links to anchors with no matching heading: {dead}. "
+        f"Add the heading or drop the TOC line (#151). Headings available: {sorted(slugs)}"
+    )
+
+
 @cache
 def _attribute_reads_in_source() -> frozenset[str]:
     """Every attribute name read by a non-config module under src/.
