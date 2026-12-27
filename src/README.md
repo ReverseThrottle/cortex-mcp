@@ -75,6 +75,7 @@ The following environment variables can be set instead of using command-line fla
 - `LOG_LEVEL`: Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
 - `CORTEX_MCP_PAPI_KEY_TYPE`: API key type (standard, advanced, default: standard). `advanced` sends `SHA256(key + nonce + timestamp)` instead of the raw key
 - `CORTEX_MCP_UPDATE_FOLDER`: Path to the content folder for updates
+- `CORTEX_MCP_UPDATE_SHA256`: 64-character hex SHA-256 the update archive must match (`--expected-sha256` overrides it)
 
 ## Usage Examples
 
