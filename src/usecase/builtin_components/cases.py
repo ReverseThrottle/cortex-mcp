@@ -16,6 +16,7 @@ from entities.exceptions import (
 from pkg.util import create_response, read_resource
 from usecase.base_module import BaseModule
 from usecase.fetcher import get_fetcher
+from usecase.id_filter import coerce_id_filters
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +86,9 @@ async def get_cases(
         }
     }
     if filters:
-        filters = [dict(f) for f in filters]  # Copy so the caller's filter dicts are not changed
-        for f in filters:
-            if f.get("field") == "id":
-                f["value"] = [int(v) for v in f["value"]]  # Ensure id values are integers
+        filters, error_response = coerce_id_filters(filters)
+        if error_response:
+            return error_response
         payload["request_data"]["filters"] = filters
     if sort:
         payload["request_data"]["sort"] = sort
