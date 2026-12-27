@@ -369,3 +369,28 @@ def test_settings_field_has_a_source_consumer(field: str) -> None:
         f"(looked for {sorted(tokens)}). Wire the field into the code that should read it, "
         f"or delete the field, its README row, and its .env.example entry (#162)."
     )
+
+
+def test_cli_update_help_names_the_configured_default_folder(monkeypatch) -> None:
+    """Regression for #150: the update command and its --folder help named a
+
+    nonexistent ``remote_tools`` folder while the actual configured default is
+    ``src/usecase/remote_components``. Pin both help surfaces to the Settings
+    default so the name cannot drift from the folder the updater actually uses.
+    """
+    monkeypatch.delenv("CORTEX_MCP_UPDATE_FOLDER", raising=False)
+    monkeypatch.setattr(cli, "config", Settings())
+
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers()
+    cli.setup_commands(subparsers)
+    update = subparsers.choices["update"]
+
+    default_folder = Settings.model_fields["update_folder"].default
+    # argparse wraps long help text mid-path, so strip all whitespace before pinning.
+    listing_help = re.sub(r"\s+", "", parser.format_help())
+    update_help = re.sub(r"\s+", "", update.format_help())
+    assert Path(default_folder).name in listing_help
+    assert default_folder in update_help
+    assert "remote_tools" not in listing_help
+    assert "remote_tools" not in update_help
