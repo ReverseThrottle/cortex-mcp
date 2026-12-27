@@ -6,6 +6,7 @@ import json
 import httpx2
 import pytest
 from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from starlette.middleware import Middleware
 from starlette.types import Message, Receive, Scope, Send
 
@@ -114,8 +115,17 @@ class _Upstream:
         await send({"type": "http.response.body", "body": encoded, "more_body": False})
 
 
+def _capabilities(_protocol: str) -> dict:
+    return {}
+
+
 def _adapter(upstream: _Upstream, auth_token: str = "") -> PortkeySessionAdapter:
-    return PortkeySessionAdapter(upstream, path="/mcp", auth_token=auth_token)
+    return PortkeySessionAdapter(
+        upstream,
+        path="/mcp",
+        auth_token=auth_token,
+        handshake_capabilities=_capabilities,
+    )
 
 
 class _Clock:
@@ -139,6 +149,7 @@ def _session_adapter(
         idle_timeout=idle_timeout,
         max_sessions=max_sessions,
         clock=clock,
+        handshake_capabilities=_capabilities,
     )
 
 
@@ -182,7 +193,7 @@ def _server_app(auth_token: str = ""):
         host_origin_protection=True,
         allowed_hosts=DEFAULT_MCP_ALLOWED_HOSTS.split(","),
         allowed_origins=[],
-        middleware=streamable_http_middleware("/mcp", auth_token),
+        middleware=streamable_http_middleware("/mcp", server, auth_token),
     )
 
 
@@ -202,6 +213,21 @@ def _bare_app():
         allowed_origins=[],
         middleware=[Middleware(ModernProtocolHeaderMiddleware)],
     )
+
+
+def _handshake_server():
+    server = create_mcp_server("test-key", "1")
+
+    async def ping() -> str:
+        """Side effects: none. Reply pong."""
+        return "pong"
+
+    @server.resource("resources://handshake_test.json")
+    def handshake_resource() -> str:
+        return "{}"
+
+    server.add_tool(ping)
+    return server
 
 
 @pytest.mark.asyncio
@@ -488,6 +514,81 @@ async def test_http_initialize_includes_formatting_instructions():
 
 
 @pytest.mark.asyncio
+async def test_handshake_capabilities_and_version_match_the_servers_initialize_result():
+    adapter_server = _handshake_server()
+    adapter_app = adapter_server.http_app(
+        path="/mcp",
+        stateless_http=True,
+        host_origin_protection=True,
+        allowed_hosts=DEFAULT_MCP_ALLOWED_HOSTS.split(","),
+        allowed_origins=[],
+        middleware=streamable_http_middleware("/mcp", adapter_server),
+    )
+    reference_server = _handshake_server()
+    reference_app = reference_server.http_app(
+        path="/mcp",
+        stateless_http=True,
+        host_origin_protection=True,
+        allowed_hosts=DEFAULT_MCP_ALLOWED_HOSTS.split(","),
+        allowed_origins=[],
+        middleware=[Middleware(ModernProtocolHeaderMiddleware)],
+    )
+    async with adapter_app.router.lifespan_context(adapter_app), reference_app.router.lifespan_context(reference_app):
+        for protocol in HANDSHAKE_PROTOCOL_VERSIONS:
+            adapter_response = await _post(
+                adapter_app,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.initialize",
+                    "params": {"protocolVersion": protocol},
+                },
+                _headers(**{"mcp-protocol-version": protocol}),
+            )
+            reference_response = await _post(
+                reference_app,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": protocol,
+                        "capabilities": {},
+                        "clientInfo": {"name": "conformance", "version": "0"},
+                    },
+                },
+                _headers(**{"mcp-protocol-version": protocol}),
+            )
+            adapter_result = _result(adapter_response)
+            reference_result = _result(reference_response)
+            assert adapter_response.status_code == 200
+            assert reference_response.status_code == 200
+            assert adapter_result is not None
+            assert reference_result is not None
+            assert adapter_result["protocolVersion"] == protocol
+            assert adapter_result["capabilities"] == reference_result["capabilities"]
+            assert adapter_result["serverInfo"]["version"] == reference_result["serverInfo"]["version"]
+            assert adapter_result["serverInfo"]["version"] == __version__
+            assert "tools" in adapter_result["capabilities"]
+            assert "resources" in adapter_result["capabilities"]
+
+
+@pytest.mark.asyncio
+async def test_handshake_server_info_version_tracks_the_package_version(monkeypatch):
+    monkeypatch.setattr("pkg.portkey_session.__version__", "9.9.9-test")
+    app = _server_app()
+    async with app.router.lifespan_context(app):
+        opened = await _post(
+            app,
+            {"jsonrpc": "2.0", "id": 1, "method": "session.initialize", "params": {}},
+            _headers(),
+        )
+    result = _result(opened)
+    assert result is not None
+    assert result["serverInfo"]["version"] == "9.9.9-test"
+
+
+@pytest.mark.asyncio
 async def test_later_requests_require_the_stored_session_id():
     app = _server_app()
     listed = {
@@ -672,7 +773,7 @@ async def test_client_disconnect_still_cancels_an_in_flight_tool_call():
         host_origin_protection=True,
         allowed_hosts=DEFAULT_MCP_ALLOWED_HOSTS.split(","),
         allowed_origins=[],
-        middleware=streamable_http_middleware("/mcp"),
+        middleware=streamable_http_middleware("/mcp", server),
     )
     async with app.router.lifespan_context(app):
         opened = await _post(
