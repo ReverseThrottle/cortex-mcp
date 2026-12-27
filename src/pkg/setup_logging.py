@@ -12,7 +12,7 @@ def setup_logging(config: _LogConfig):
     """
     Configure logging for the application with a consistent format and handler.
 
-    Sets up a StreamHandler that outputs to stdout with a custom formatter,
+    Sets up a StreamHandler that outputs to stderr with a custom formatter,
     and configures both the root logger and Uvicorn-specific loggers to use
     the same handler and formatting.
 
