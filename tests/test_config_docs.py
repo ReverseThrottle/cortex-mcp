@@ -33,6 +33,7 @@ import pytest
 
 import cli
 from config.config import Settings
+from usecase.custom_components import xql_query
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
@@ -114,6 +115,35 @@ def test_cli_log_level_help_default_matches_docs() -> None:
     assert option.group(1) == default, (
         f"src/README.md documents --log-level default {option.group(1)!r} but Settings.log_level "
         f"defaults to {default!r}. Make them agree (#96)."
+    )
+
+
+def test_xql_troubleshooting_poll_cap_matches_code() -> None:
+    """Regression for #144: the troubleshooting bullet claimed 30 s (15 × 2 s) while the
+    poll loop runs _MAX_POLL_ATTEMPTS × _POLL_INTERVAL_SECONDS (60 × 2 s = 120 s), and a
+    normal tools/call is stopped earlier by cortex_call_deadline_s. Derive the expected
+    numbers from the code so the bullet cannot drift silently again.
+    """
+    attempts = xql_query._MAX_POLL_ATTEMPTS
+    interval_s = xql_query._POLL_INTERVAL_SECONDS
+    poll_cap_s = attempts * interval_s
+    deadline_s = Settings.model_fields["cortex_call_deadline_s"].default
+
+    readme = README.read_text(encoding="utf-8")
+    bullet = re.search(r"^\*\*XQL query times out\*\* — (.+)$", readme, re.MULTILINE)
+    assert bullet, "README.md has no 'XQL query times out' troubleshooting bullet to guard"
+    text = bullet.group(1)
+
+    expected_poll = f"polls up to {poll_cap_s} seconds ({attempts} attempts × {interval_s} s)"
+    assert expected_poll in text, (
+        f"README.md troubleshooting says {text!r} but xql_query polls "
+        f"{attempts} × {interval_s} s = {poll_cap_s} s (#144)."
+    )
+
+    expected_deadline = f"`CORTEX_MCP_CALL_DEADLINE_S` (default {deadline_s:g} s)"
+    assert expected_deadline in text, (
+        f"README.md troubleshooting must name {expected_deadline} as the effective tools/call "
+        f"bound (Settings.cortex_call_deadline_s default is {deadline_s:g}) (#144)."
     )
 
 
@@ -229,6 +259,33 @@ def test_cli_flag_guard_scopes_to_subcommand_section(monkeypatch: pytest.MonkeyP
     assert "src/README.md" in section_message
 
 
+def _github_slug(heading: str) -> str:
+    """GitHub-style heading anchor: lowercase, drop punctuation, spaces to hyphens."""
+    slug = re.sub(r"[^\w -]", "", heading.strip().lower())
+    return slug.replace(" ", "-")
+
+
+def test_src_readme_toc_anchors_resolve() -> None:
+    """Regression for #151: src/README.md's TOC linked to a nonexistent #installation.
+
+    Every anchor in the Table of Contents must match a heading in the same file,
+    so a section that is renamed or removed cannot leave a dead TOC link behind.
+    """
+    text = SRC_README.read_text(encoding="utf-8")
+    toc = re.search(r"^## Table of Contents\s*$(.*?)(?=^## )", text, re.MULTILINE | re.DOTALL)
+    assert toc, "src/README.md has no Table of Contents section"
+    anchors = re.findall(r"\]\(#([^)]+)\)", toc.group(1))
+    assert anchors, "src/README.md Table of Contents has no anchor links"
+
+    headings = re.findall(r"^#{1,6}\s+(.+?)\s*#*\s*$", text, re.MULTILINE)
+    slugs = {_github_slug(heading) for heading in headings}
+    dead = [anchor for anchor in anchors if anchor not in slugs]
+    assert not dead, (
+        f"src/README.md Table of Contents links to anchors with no matching heading: {dead}. "
+        f"Add the heading or drop the TOC line (#151). Headings available: {sorted(slugs)}"
+    )
+
+
 @cache
 def _attribute_reads_in_source() -> frozenset[str]:
     """Every attribute name read by a non-config module under src/.
@@ -312,3 +369,28 @@ def test_settings_field_has_a_source_consumer(field: str) -> None:
         f"(looked for {sorted(tokens)}). Wire the field into the code that should read it, "
         f"or delete the field, its README row, and its .env.example entry (#162)."
     )
+
+
+def test_cli_update_help_names_the_configured_default_folder(monkeypatch) -> None:
+    """Regression for #150: the update command and its --folder help named a
+
+    nonexistent ``remote_tools`` folder while the actual configured default is
+    ``src/usecase/remote_components``. Pin both help surfaces to the Settings
+    default so the name cannot drift from the folder the updater actually uses.
+    """
+    monkeypatch.delenv("CORTEX_MCP_UPDATE_FOLDER", raising=False)
+    monkeypatch.setattr(cli, "config", Settings())
+
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers()
+    cli.setup_commands(subparsers)
+    update = subparsers.choices["update"]
+
+    default_folder = Settings.model_fields["update_folder"].default
+    # argparse wraps long help text mid-path, so strip all whitespace before pinning.
+    listing_help = re.sub(r"\s+", "", parser.format_help())
+    update_help = re.sub(r"\s+", "", update.format_help())
+    assert Path(default_folder).name in listing_help
+    assert default_folder in update_help
+    assert "remote_tools" not in listing_help
+    assert "remote_tools" not in update_help

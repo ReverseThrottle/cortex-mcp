@@ -23,7 +23,7 @@ def restore_logging_state():
     loggers = [logging.getLogger(), *(logging.getLogger(name) for name in _UVICORN_LOGGERS)]
     saved = [(logger.level, logger.propagate, logger.handlers[:]) for logger in loggers]
     yield
-    for logger, (level, propagate, handlers) in zip(loggers, saved):
+    for logger, (level, propagate, handlers) in zip(loggers, saved, strict=True):
         logger.setLevel(level)
         logger.propagate = propagate
         logger.handlers[:] = handlers
