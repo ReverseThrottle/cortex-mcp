@@ -29,6 +29,7 @@ A community-built [Model Context Protocol (MCP)](https://modelcontextprotocol.io
   - [Contributing](#contributing)
 - [Project structure](#project-structure)
 - [Troubleshooting](#troubleshooting)
+- [Security](#security)
 
 ---
 
@@ -1014,6 +1015,7 @@ cortex-mcp/
 ├── Dockerfile
 ├── LICENSE                             # MIT + NO CLAUDE License (MITNC-1.0)
 ├── README.md
+├── SECURITY.md
 ├── fly.toml                            # Fly.io deployment config
 ├── poetry.lock
 ├── pyproject.toml
@@ -1061,3 +1063,11 @@ cortex-mcp/
 **XQL query times out** — The server polls up to 120 seconds (60 attempts × 2 s), but a normal `tools/call` stops earlier at `CORTEX_MCP_CALL_DEADLINE_S` (default 45 s). For long-running queries, reduce scope with tighter filters or a shorter timeframe.
 
 **Debugging** — Set `LOG_LEVEL=DEBUG` for verbose output, or connect with the MCP Inspector for interactive tool testing.
+
+---
+
+## Security
+
+This server handles Cortex PAPI credentials. Please report vulnerabilities
+privately rather than in a public issue — see [SECURITY.md](SECURITY.md)
+for the disclosure process and response-time expectations.
