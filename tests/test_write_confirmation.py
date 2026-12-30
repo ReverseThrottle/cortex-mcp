@@ -262,6 +262,51 @@ async def test_modern_protocol_asks_then_honors_the_retried_confirmation(elicita
     assert "does not support" in refused.content[0].text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["elicit", "require"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"confirm": "false"},
+        {"confirm": "0"},
+        {"confirm": "no"},
+        {"confirm": "true"},
+        {"confirm": 1},
+        {"confirm": 1.0},
+        {"confirm": ["false"]},
+        {"confirm": False},
+        {"confirm": None},
+        {},
+    ],
+)
+async def test_modern_protocol_refuses_non_boolean_and_false_confirm_values(confirmation_mode, mode, content):
+    confirmation_mode(mode)
+    middleware = WriteConfirmationMiddleware()
+    accepted = ElicitResult(action="accept", content=content)
+    context, _ = _modern_context({"confirm_write": accepted}, supports=True)
+
+    async def must_not_run(seen):
+        raise AssertionError("the tool ran")
+
+    refused = await middleware.on_call_tool(context, must_not_run)
+    assert refused.is_error is True
+    assert "not confirmed" in refused.content[0].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["elicit", "require"])
+async def test_modern_protocol_accepts_boolean_true_confirm(confirmation_mode, mode):
+    confirmation_mode(mode)
+    middleware = WriteConfirmationMiddleware()
+    accepted = ElicitResult(action="accept", content={"confirm": True})
+    context, _ = _modern_context({"confirm_write": accepted}, supports=True)
+
+    async def call_next(seen):
+        return "wrote"
+
+    assert await middleware.on_call_tool(context, call_next) == "wrote"
+
+
 def test_binary_upload_accepts_base64_and_text_still_rejects_nul():
     raw = b"PK\x03\x04\x00\x00zip"
     payload, error = _file_bytes(base64.b64encode(raw).decode(), "base64", "File content")
