@@ -9,7 +9,7 @@ from json import JSONDecodeError
 from typing import Literal, NoReturn, assert_never
 
 import httpx2 as httpx
-from httpx2 import ConnectError, ReadTimeout, RequestError, TimeoutException
+from httpx2 import ConnectError, RequestError, TimeoutException
 
 from config.config import get_config
 from entities.exceptions import (
@@ -39,7 +39,7 @@ from pkg.decompression import (
 from pkg.retry_policy import (
     SIDE_EFFECT_TIMEOUT_NOTE,
     may_have_side_effects,
-    read_timeout_is_retryable,
+    transport_error_is_retryable,
 )
 from pkg.util import get_papi_auth_headers
 
@@ -59,9 +59,10 @@ _PASSTHROUGH_HEADERS = {
 
 # Confirmed full jitter: sleep a uniform value in [0, min(cap, base * 2**attempt)].
 # The failed attempt starts at 0, so the first retry sleeps in [0, base].
-# Read timeouts are not retried on report/search reads or on routes that may
-# mutate tenant state (pkg.retry_policy). Backoff and later attempts stop when
-# the tool-call deadline is exhausted.
+# Read timeouts are not retried on report/search reads, and only
+# pre-transmission transport errors retry on routes that may mutate tenant
+# state (pkg.retry_policy). Backoff and later attempts stop when the tool-call
+# deadline is exhausted.
 _RETRY_STATUS_CODES = {429, 503}
 _RETRY_BASE_SECONDS = 0.5
 _RETRY_CAP_SECONDS = 8.0
@@ -317,7 +318,7 @@ class PAPIClient(httpx.AsyncClient):
         return limit
 
     def _retry_transport(self, exc: RequestError, method: str, url: str, attempt: int, max_retries: int) -> bool:
-        if isinstance(exc, ReadTimeout) and not read_timeout_is_retryable(method, url):
+        if not transport_error_is_retryable(exc, method, url):
             return False
         if attempt >= max_retries:
             return False
@@ -326,11 +327,12 @@ class PAPIClient(httpx.AsyncClient):
         return True
 
     def _give_up_transport(self, exc: RequestError, method: str, url: str, attempt_timeout: float) -> NoReturn:
-        unsafe_read = isinstance(exc, ReadTimeout) and not read_timeout_is_retryable(method, url)
-        if unsafe_read or deadline_exhausted():
-            seconds = attempt_timeout if unsafe_read else armed_budget_seconds()
+        non_retryable = not transport_error_is_retryable(exc, method, url)
+        unsafe_timeout = non_retryable and isinstance(exc, TimeoutException)
+        if unsafe_timeout or deadline_exhausted():
+            seconds = attempt_timeout if unsafe_timeout else armed_budget_seconds()
             message = upstream_timeout_message(url, seconds)
-            if unsafe_read and may_have_side_effects(method, url):
+            if non_retryable and may_have_side_effects(method, url):
                 message += SIDE_EFFECT_TIMEOUT_NOTE
             logger.warning(
                 "Cortex API timed out for %s after %s",
@@ -338,6 +340,16 @@ class PAPIClient(httpx.AsyncClient):
                 type(exc).__name__,
             )
             raise PAPIDeadlineError(message) from exc
+        if non_retryable and may_have_side_effects(method, url):
+            message = (
+                f"Request failed for {endpoint_label(url)} ({type(exc).__name__}: {exc}).{SIDE_EFFECT_TIMEOUT_NOTE}"
+            )
+            logger.warning(
+                "Cortex API transport error for %s after %s; not retrying mutating route",
+                endpoint_label(url),
+                type(exc).__name__,
+            )
+            raise PAPIConnectionError(message) from exc
         raise exc
 
     def _ensure_json_body(self, request: httpx.Request) -> httpx.Request:
@@ -759,7 +771,7 @@ class PAPIClient(httpx.AsyncClient):
             PAPIClientRequestError,
             PAPIServerError,
             PAPIResponseError,
-            PAPIDeadlineError,
+            PAPIConnectionError,
         ):
             # Re-raise our custom exceptions without wrapping
             raise

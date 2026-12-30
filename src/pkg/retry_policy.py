@@ -1,9 +1,12 @@
-"""ReadTimeout retry policy for PAPIClient (issue #46).
+"""Transport-phase retry policy for PAPIClient (issue #46).
 
-A read timeout means the request was sent and the tenant may already have
-applied it. Resending a non-idempotent operation can isolate an endpoint twice,
-run a script twice, or generate extra API keys. This module decides, from the
-request method and path alone, whether a ReadTimeout may be retried.
+A transport failure after bytes may have left the client (ReadTimeout,
+WriteTimeout, ReadError, WriteError, CloseError, RemoteProtocolError, etc.)
+means the tenant may already have applied the request. Resending a
+non-idempotent operation can isolate an endpoint twice, run a script twice, or
+generate extra API keys. This module classifies failures by transport phase and
+route side-effect class so only pre-transmission failures retry on mutating
+routes.
 
 Mechanism — reuse of the tool side-effect classification, not a second copy:
 
@@ -19,17 +22,30 @@ Mechanism — reuse of the tool side-effect classification, not a second copy:
 * Client helper routes: ``_HELPER_ROUTES`` covers read-only paths that are not
   OpenAPI operations (the content-update zip download).
 
-Fail-safe default: a route with no class is not read-only — the same doctrine
-as ``pkg.tool_classification``. An unclassified POST/PUT/PATCH/DELETE is treated
-as potentially mutating and its ReadTimeout is not retried. GET/HEAD/OPTIONS
-are read methods and stay retryable.
+Fail-safe default:
+* Route classification: a route with no class is not read-only — the same
+  doctrine as ``pkg.tool_classification``. An unclassified POST/PUT/PATCH/DELETE
+  is treated as potentially mutating. GET/HEAD/OPTIONS are read methods and stay
+  retryable.
+* Transport phase: only an explicit allowlist of pre-transmission failures
+  (``ConnectError``, ``ConnectTimeout``, ``PoolTimeout``, ``ProxyError``) is
+  retryable on mutating routes. Every other ``RequestError`` is treated as
+  potentially post-transmission and is not retried on mutating routes.
 
-Only ReadTimeout is gated here. ConnectError/ConnectTimeout (the request was
-never sent) and explicit HTTP 429/503 rejections keep the normal retry policy
-on every path, and slow report/search reads stay never-retried on ReadTimeout.
+Explicit HTTP 429/503 rejections keep the normal retry policy on every path,
+and slow report/search reads stay never-retried on ReadTimeout.
 """
 
 from urllib.parse import urlsplit
+
+from httpx2 import (
+    ConnectError,
+    ConnectTimeout,
+    PoolTimeout,
+    ProxyError,
+    ReadTimeout,
+    RequestError,
+)
 
 from pkg.call_deadline import is_slow_report_or_search
 from pkg.tool_classification import (
@@ -76,11 +92,24 @@ _HELPER_ROUTES: dict[tuple[str, str], SideEffect] = {
     ("POST", "/public_api/v1/mcp/download"): "read",
 }
 
-# Appended to the timeout sentence when a mutating request is not retried, so
+# Appended to the error message when a mutating request is not retried, so
 # the caller knows the operation may already have run.
 SIDE_EFFECT_TIMEOUT_NOTE = (
-    " The request was sent and may already have been applied; it was not retried."
+    " The request may have reached the tenant and may already have been applied; it was not retried."
     " Check the tenant state before sending it again."
+)
+
+# Transport errors that prove no request bytes reached the Cortex tenant:
+# - ConnectError / ConnectTimeout: TCP/TLS handshake to the tenant failed.
+# - PoolTimeout: waiting for a free local connection pool slot timed out.
+# - ProxyError: establishing the proxy CONNECT tunnel or SOCKS session failed.
+# Any other RequestError may occur during or after transmission and is never
+# automatically retried on a route that may have side effects.
+PRE_TRANSMISSION_ERRORS: tuple[type[RequestError], ...] = (
+    ConnectError,
+    ConnectTimeout,
+    PoolTimeout,
+    ProxyError,
 )
 
 _route_cache: dict[tuple[str, str], SideEffect] | None = None
@@ -172,4 +201,24 @@ def read_timeout_is_retryable(method: str, url: str) -> bool:
     """
     if is_slow_report_or_search(url):
         return False
+    return not may_have_side_effects(method, url)
+
+
+def is_pre_transmission_error(exc: RequestError) -> bool:
+    """True only when ``exc`` proves no request bytes reached the tenant."""
+    return isinstance(exc, PRE_TRANSMISSION_ERRORS)
+
+
+def transport_error_is_retryable(exc: RequestError, method: str, url: str) -> bool:
+    """Whether a transport failure on this request may be retried.
+
+    Pre-transmission failures (connection, pool, or proxy handshake errors) are
+    always retryable. Every other RequestError may occur during or after
+    transmission, so it is never retried on routes that may have side effects.
+    ReadTimeout also stays non-retryable on slow report/search reads.
+    """
+    if is_pre_transmission_error(exc):
+        return True
+    if isinstance(exc, ReadTimeout):
+        return read_timeout_is_retryable(method, url)
     return not may_have_side_effects(method, url)
