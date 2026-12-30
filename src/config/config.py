@@ -33,8 +33,8 @@ class Settings(BaseSettings):
     # when it matches Host.
     mcp_allowed_hosts: str = Field(DEFAULT_MCP_ALLOWED_HOSTS, validation_alias="MCP_ALLOWED_HOSTS")
     mcp_allowed_origins: str = Field("", validation_alias="MCP_ALLOWED_ORIGINS")
-    tool_calls_per_second: float = Field(10.0, validation_alias="MCP_TOOL_CALLS_PER_SECOND")
-    tool_call_burst: int = Field(20, validation_alias="MCP_TOOL_CALL_BURST")
+    tool_calls_per_second: float = Field(10.0, gt=0, allow_inf_nan=False, validation_alias="MCP_TOOL_CALLS_PER_SECOND")
+    tool_call_burst: int = Field(20, gt=0, validation_alias="MCP_TOOL_CALL_BURST")
     # How the server confirms action, write, and secret tool calls.
     # client: no server prompt, clients decide from the tool annotations.
     # elicit: ask through MCP elicitation when the client supports it, else run.
@@ -50,18 +50,21 @@ class Settings(BaseSettings):
     write_tools_enabled: bool = Field(False, validation_alias="MCP_WRITE_TOOLS_ENABLED")
     secret_tools_enabled: bool = Field(False, validation_alias="MCP_SECRET_TOOLS_ENABLED")
     isolate_endpoint_tool_enabled: bool = Field(False, validation_alias="MCP_ISOLATE_ENDPOINT_TOOL_ENABLED")
-    http_response_error_message_max_size: int = Field(1000, validation_alias="CORTEX_MCP_RESPONSE_ERROR_MAX_SIZE")
-    max_retries: int = Field(3, validation_alias="CORTEX_MCP_MAX_RETRIES")
+    http_response_error_message_max_size: int = Field(1000, gt=0, validation_alias="CORTEX_MCP_RESPONSE_ERROR_MAX_SIZE")
+    # Extra attempts after the first request; 0 disables retries.
+    max_retries: int = Field(3, ge=0, validation_alias="CORTEX_MCP_MAX_RETRIES")
     # One Cortex HTTP attempt. Read timeouts on report/search reads and on
     # mutating or unclassified non-read routes are not retried, so this is how
     # long those calls wait before the tool returns an error.
-    cortex_timeout_s: float = Field(20.0, gt=0, validation_alias="CORTEX_MCP_TIMEOUT_S")
+    cortex_timeout_s: float = Field(20.0, gt=0, allow_inf_nan=False, validation_alias="CORTEX_MCP_TIMEOUT_S")
     # Wall-clock budget for one tools/call, including retries and backoff.
     # The default sits under the MCP SDK's 60s request timeout.
-    cortex_call_deadline_s: float = Field(45.0, gt=0, validation_alias="CORTEX_MCP_CALL_DEADLINE_S")
+    cortex_call_deadline_s: float = Field(
+        45.0, gt=0, allow_inf_nan=False, validation_alias="CORTEX_MCP_CALL_DEADLINE_S"
+    )
     # Catalog replies such as compliance controls ignore search_to and can be
     # several megabytes. The response envelope slices them under this cap.
-    mcp_max_response_bytes: int = Field(262144, validation_alias="MCP_MAX_RESPONSE_BYTES")
+    mcp_max_response_bytes: int = Field(262144, gt=0, validation_alias="MCP_MAX_RESPONSE_BYTES")
 
     # --- PAPI Settings ---
     papi_url_env_key: str = Field("", validation_alias="CORTEX_MCP_PAPI_URL")

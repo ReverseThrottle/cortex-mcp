@@ -573,8 +573,8 @@ async def test_middleware_uses_top_level_bounds_when_request_data_lacks_them():
 
 
 def test_non_positive_max_bytes_disables_the_cap():
-    # MCP_MAX_RESPONSE_BYTES is an unbounded int field (src/config/config.py:49),
-    # so 0 / negative are reachable configurations that turn the cap off.
+    # Settings rejects MCP_MAX_RESPONSE_BYTES <= 0 at startup; direct Python
+    # calls with max_bytes <= 0 still bypass the cap.
     rows = [{"id": index} for index in range(500)]
     for limit in (0, -1):
         enveloped = apply_response_envelope(rows, max_bytes=limit)
@@ -582,6 +582,30 @@ def test_non_positive_max_bytes_disables_the_cap():
         assert enveloped["total"] == 500
         assert "truncated" not in enveloped
         assert "returned" not in enveloped
+
+
+@pytest.mark.asyncio
+async def test_middleware_enforces_configured_positive_max_response_bytes(monkeypatch):
+    from config.config import Settings
+
+    monkeypatch.setenv("MCP_MAX_RESPONSE_BYTES", "2048")
+    configured = Settings(_env_file=None)
+    monkeypatch.setattr("config.config.get_config", lambda: configured)
+
+    rows = [{"id": index, "blob": "x" * 300} for index in range(20)]
+
+    async def call_next(context):
+        return ToolResult(structured_content={"reply": {"data": rows, "result_count": len(rows)}})
+
+    result = await ResponseEnvelopeMiddleware().on_call_tool(_context(), call_next)
+    parsed = json.loads(result.content[0].text)
+    encoded = result.content[0].text.encode("utf-8")
+
+    assert parsed["truncated"] is True
+    assert parsed["total"] == 20
+    assert parsed["returned"] == len(parsed["reply"]["data"])
+    assert parsed["returned"] < 20
+    assert len(encoded) <= 2048
 
 
 def test_scalar_json_values_pass_through_untouched():
