@@ -1,13 +1,20 @@
 import gzip
 import json
+import logging
 import zipfile
 from io import BytesIO
 
 import jsonschema
 import pytest
+from fastmcp import FastMCP
 
-from config.config import get_config
-from entities.exceptions import PAPIAuthenticationError, PAPIConnectionError
+from config.config import get_config, reload_config
+from entities.exceptions import (
+    PAPIAuthenticationError,
+    PAPIClientRequestError,
+    PAPIConnectionError,
+    PAPIServerError,
+)
 from pkg.util import bundle_openapi_from_folders
 from usecase.builtin_components import cases as cases_module
 from usecase.builtin_components import content_uploads as uploads_module
@@ -17,6 +24,7 @@ from usecase.builtin_components.cases import get_cases
 from usecase.builtin_components.content_uploads import insert_playbook, insert_script
 from usecase.builtin_components.issues import get_issues
 from usecase.builtin_components.xsoar_actions import (
+    XsoarActionsModule,
     post_entry_upload_by_incident_id,
     post_incident_upload_by_incident_id,
     post_inv_playbook_task_complete,
@@ -513,14 +521,141 @@ async def test_xsoar_yaml_task_and_credentials_post_their_bodies(monkeypatch):
 
     credentials = _install(monkeypatch, xsoar_module, RecordingFetcher({"reply": "stored"}))
     stored = _loaded(await put_settings_credentials(None, {"name": "api", "user": "analyst"}))
-    assert stored["reply"] == "stored"
+    assert stored["success"] == "true"
+    # The tenant response is never echoed back; see the masking regression test.
+    assert "reply" not in stored
     path, kwargs = credentials.calls[0]
     assert path == "/xsoar/public/v1/settings/credentials"
     assert kwargs["method"] == "PUT"
     assert kwargs["data"] == {"name": "api", "user": "analyst"}
     assert kwargs["omit_papi_prefix"] is True
 
-    _install(monkeypatch, xsoar_module, RecordingFetcher(PAPIAuthenticationError("denied")))
+    _install(monkeypatch, xsoar_module, RecordingFetcher(PAPIAuthenticationError("denied", status_code=403)))
     error = _loaded(await put_settings_credentials(None, {"name": "api"}))
     assert error["success"] == "false"
-    assert "denied" in error["error"]
+    assert "PAPIAuthenticationError" in error["error"]
+    assert "HTTP 403" in error["error"]
+    assert "denied" not in error["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("secret_enabled", [False, True])
+async def test_put_settings_credentials_never_returns_credential_material(monkeypatch, secret_enabled):
+    # The credentials PUT response is undocumented and can echo credential material,
+    # and the tool registers under the write flag alone. The raw tenant response must
+    # never be returned to the caller, whether secret tools are enabled or disabled.
+    monkeypatch.setenv("MCP_WRITE_TOOLS_ENABLED", "true")
+    monkeypatch.setenv("MCP_SECRET_TOOLS_ENABLED", "true" if secret_enabled else "false")
+    reload_config()
+    try:
+        sentinels = (
+            "sentinel-cred-pass-1",
+            "sentinel-cred-tok-2",
+            "sentinel-cred-key-3",
+        )
+        tenant_reply = {
+            "credentials": {
+                "name": "api",
+                "password": sentinels[0],
+                "token": sentinels[1],
+            },
+            "apiKey": sentinels[2],
+        }
+        fetcher = _install(monkeypatch, xsoar_module, RecordingFetcher(tenant_reply))
+        result = await put_settings_credentials(None, {"name": "api", "user": "analyst"})
+        payload = _loaded(result)
+        assert payload["success"] == "true"
+        assert "message" in payload
+        for marker in (*sentinels, "credentials", "password", "token", "apiKey"):
+            assert marker not in result
+        # The legitimate write still goes through: same endpoint, method, and body.
+        path, kwargs = fetcher.calls[0]
+        assert path == "/xsoar/public/v1/settings/credentials"
+        assert kwargs["method"] == "PUT"
+        assert kwargs["data"] == {"name": "api", "user": "analyst"}
+        assert kwargs["omit_papi_prefix"] is True
+    finally:
+        monkeypatch.undo()
+        reload_config()
+
+
+@pytest.mark.asyncio
+async def test_put_settings_credentials_documents_write_class_and_response_omission(monkeypatch):
+    monkeypatch.setenv("MCP_WRITE_TOOLS_ENABLED", "true")
+    monkeypatch.setenv("MCP_SECRET_TOOLS_ENABLED", "false")
+    reload_config()
+    try:
+        server = FastMCP("xsoar-actions")
+        XsoarActionsModule(server).register_tools()
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        tool = tools["put_settings_credentials"]
+        assert tool.annotations is not None
+        assert tool.annotations.read_only_hint is False
+        assert tool.annotations.destructive_hint is True
+        description = (tool.description or "").lower()
+        assert "side effects: this operation changes" in description
+        assert "tenant response" in description
+        assert "not returned" in description
+    finally:
+        monkeypatch.undo()
+        reload_config()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "expected_parts"),
+    [
+        (
+            PAPIClientRequestError(
+                'Client error: {"password": "sentinel-err-pass", "token": "sentinel-err-tok"}',
+                status_code=400,
+                cortex_error_code=1004,
+            ),
+            ("PAPIClientRequestError", "HTTP 400", "Cortex error code 1004"),
+        ),
+        (
+            PAPIServerError(
+                'Server error: {"apiKey": "sentinel-err-key"}',
+                status_code=500,
+                cortex_error_code="sentinel-err-code",
+            ),
+            ("PAPIServerError", "HTTP 500"),
+        ),
+        (
+            PAPIAuthenticationError(
+                "Auth failed with secret sentinel-err-auth",
+                status_code=401,
+            ),
+            ("PAPIAuthenticationError", "HTTP 401"),
+        ),
+        (
+            RuntimeError("unexpected failure echoing sentinel-err-unexpected"),
+            ("RuntimeError",),
+        ),
+    ],
+)
+async def test_put_settings_credentials_sanitizes_errors_and_logs(monkeypatch, caplog, exc, expected_parts):
+    sentinels = (
+        "sentinel-err-pass",
+        "sentinel-err-tok",
+        "sentinel-err-key",
+        "sentinel-err-code",
+        "sentinel-err-auth",
+        "sentinel-err-unexpected",
+    )
+    _install(monkeypatch, xsoar_module, RecordingFetcher(exc))
+    with caplog.at_level(logging.ERROR, logger=xsoar_module.logger.name):
+        raw_result = await put_settings_credentials(None, {"name": "api", "password": "secret"})
+
+    payload = _loaded(raw_result)
+    assert payload["success"] == "false"
+    for part in expected_parts:
+        assert part in payload["error"]
+    assert "omitted" in payload["error"]
+    for sentinel in sentinels:
+        assert sentinel not in raw_result
+    assert caplog.records
+    for record in caplog.records:
+        logged = record.getMessage()
+        for sentinel in sentinels:
+            assert sentinel not in logged
