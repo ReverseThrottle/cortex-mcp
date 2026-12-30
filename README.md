@@ -987,6 +987,23 @@ poetry install
 ./scripts/verify
 ```
 
+### End-to-end tests (`tests/e2e/`)
+
+`tests/e2e/` contains two layers:
+
+- **Sandbox E2E (`tests/e2e/test_sandbox_e2e.py`)** — runs automatically under `poetry run pytest` and `./scripts/verify`, exercising the full server and Streamable HTTP stack against an in-process sandbox Cortex transport.
+- **Live tenant E2E (`tests/e2e/test_live_tenant.py`)** — opt-in read-only tests marked `@pytest.mark.e2e` that stay skipped during normal test runs so local `.env` credentials are never called accidentally. Run them against a real or sandbox Cortex tenant with:
+
+```bash
+CORTEX_MCP_E2E=1 \
+CORTEX_MCP_PAPI_URL="https://api-acme.xdr.us.paloaltonetworks.com" \
+CORTEX_MCP_PAPI_AUTH_ID="12345" \
+CORTEX_MCP_PAPI_AUTH_HEADER="your-secret" \
+poetry run pytest -m e2e
+```
+
+Set `CORTEX_MCP_PAPI_KEY_TYPE=advanced` when using an Advanced API key. Write, secret, and endpoint-isolation tool flags are forced off during live E2E runs.
+
 ### Debugging with MCP Inspector
 
 The [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is the best tool for interactively testing MCP servers:
@@ -1041,7 +1058,8 @@ cortex-mcp/
 │       ├── custom_components/          # YOUR custom tools go here
 │       │   └── openapi/                # OpenAPI specs for custom tools
 │       └── remote_components/          # Cortex-managed tools (updated via CLI)
-└── tests/                              # Pytest modules (unit tests and drift guards)
+└── tests/                              # Pytest modules (unit tests, drift guards, and e2e/)
+    └── e2e/                            # End-to-end tests (sandbox + opt-in live Cortex tenant)
 ```
 
 ---
