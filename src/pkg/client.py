@@ -94,24 +94,34 @@ def _cortex_error_code(body: str) -> int | str | None:
     return code
 
 
+def _bounded_error_body(body: str) -> str:
+    """Cap an upstream error body at the configured error-detail size."""
+    limit = max(0, get_config().http_response_error_message_max_size)
+    if len(body) <= limit:
+        return body
+    return f"{body[:limit]}... [truncated]"
+
+
 def _status_exception(url: str, status_code: int, body: str) -> PAPIClientError:
     code = _cortex_error_code(body)
-    code_text = f", Cortex error code {code}" if code is not None else ""
+    bounded_body = _bounded_error_body(body)
+    code_for_message = _bounded_error_body(code) if isinstance(code, str) else code
+    code_text = f", Cortex error code {code_for_message}" if code_for_message is not None else ""
     detail = f"(HTTP {status_code}{code_text})"
     if status_code == 401:
-        message = f"Authentication failed for request to {url} {detail}: {body}"
+        message = f"Authentication failed for request to {url} {detail}: {bounded_body}"
         error: PAPIClientError = PAPIAuthenticationError(message, status_code=status_code, cortex_error_code=code)
     elif status_code == 403:
-        message = f"Authorization failed for request to {url} {detail}: {body}"
+        message = f"Authorization failed for request to {url} {detail}: {bounded_body}"
         error = PAPIAuthenticationError(message, status_code=status_code, cortex_error_code=code)
     elif 400 <= status_code < 500:
-        message = f"Client error for request to {url}: {body} {detail}"
+        message = f"Client error for request to {url}: {bounded_body} {detail}"
         error = PAPIClientRequestError(message, status_code=status_code, cortex_error_code=code)
     elif 500 <= status_code < 600:
-        message = f"Server error for request to {url}: {body} {detail}"
+        message = f"Server error for request to {url}: {bounded_body} {detail}"
         error = PAPIServerError(message, status_code=status_code, cortex_error_code=code)
     else:
-        message = f"Unexpected response code for request to {url}: {body} {detail}"
+        message = f"Unexpected response code for request to {url}: {bounded_body} {detail}"
         error = PAPIResponseError(message, status_code=status_code, cortex_error_code=code)
     return error
 
@@ -708,12 +718,17 @@ class PAPIClient(httpx.AsyncClient):
                         # Helper function to safely get response content for error messages
                         async def get_response_content() -> str:
                             try:
-                                # For streaming responses, we need to read the content
-                                content_bytes = b""
+                                # Stop reading once enough UTF-8 bytes exist to exceed the
+                                # configured character cap; _status_exception() truncates it.
+                                limit = max(0, get_config().http_response_error_message_max_size)
+                                max_read_bytes = (limit + 1) * 4
+                                content_bytes = bytearray()
                                 async for res_chunk in response.aiter_bytes():
-                                    content_bytes += res_chunk
-                                    # Limit content size for error messages (first 1000 chars)
-                                    if len(content_bytes) > get_config().http_response_error_message_max_size:
+                                    remaining = max_read_bytes - len(content_bytes)
+                                    if remaining <= 0:
+                                        break
+                                    content_bytes.extend(res_chunk[:remaining])
+                                    if len(content_bytes) >= max_read_bytes:
                                         break
                                 return content_bytes.decode("utf-8", errors="ignore")
                             except Exception:
