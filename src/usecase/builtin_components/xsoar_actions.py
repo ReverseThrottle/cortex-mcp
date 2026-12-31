@@ -247,6 +247,27 @@ async def post_inv_playbook_task_complete(
     return await _post_multipart(ctx, "/xsoar/public/v1/inv-playbook/task/complete", files, "playbook task complete")
 
 
+def _sanitized_credentials_error(exc: Exception) -> str:
+    """Build a fail-closed error string that never echoes upstream response bodies."""
+    details = [type(exc).__name__]
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and not isinstance(status_code, bool):
+        details.append(f"HTTP {status_code}")
+    cortex_error_code = getattr(exc, "cortex_error_code", None)
+    if isinstance(cortex_error_code, int) and not isinstance(cortex_error_code, bool):
+        details.append(f"Cortex error code {cortex_error_code}")
+    summary = ", ".join(details)
+    if isinstance(exc, _PAPI_ERRORS):
+        return (
+            f"Failed to save credentials ({summary}). "
+            "Upstream error details were omitted because they can contain credential material."
+        )
+    return (
+        f"Unexpected error while saving credentials ({summary}). "
+        "Error details were omitted because they can contain credential material."
+    )
+
+
 async def put_settings_credentials(
     ctx: Context,
     credential_fields: Annotated[
@@ -263,24 +284,40 @@ async def put_settings_credentials(
     """
     Side effects: this operation changes Cortex tenant state (PUT /xsoar/public/v1/settings/credentials).
     It creates or updates integration credentials. Confirm the target before calling.
+    Classified as a write tool: the tenant response (including upstream error details) is not returned
+    because it can contain credential material; only a save confirmation or sanitized error is returned.
     """
     if not isinstance(credential_fields, dict) or not credential_fields:
         return create_response(data={"error": "credential_fields must be a non-empty object."}, is_error=True)
     try:
         fetcher = await get_fetcher(ctx)
-        response_data = await fetcher.send_request(
+        await fetcher.send_request(
             "/xsoar/public/v1/settings/credentials",
             method="PUT",
             data=credential_fields,
             omit_papi_prefix=True,
         )
-        return create_response(data=response_data)
+        # The credentials PUT response is undocumented and can echo credential material,
+        # so it is never returned to the caller. Fail closed instead of guessing which
+        # fields are secret: no part of the tenant response leaves the server.
+        return create_response(
+            data={
+                "message": (
+                    "Credentials saved. The tenant response was not returned because it can contain "
+                    "credential material."
+                )
+            }
+        )
     except _PAPI_ERRORS as exc:
-        logger.exception(f"PAPI error while saving credentials: {exc}")
-        return create_response(data={"error": str(exc)}, is_error=True)
+        logger.error(
+            "PAPI error while saving credentials (%s, status=%s)",
+            type(exc).__name__,
+            getattr(exc, "status_code", None),
+        )
+        return create_response(data={"error": _sanitized_credentials_error(exc)}, is_error=True)
     except Exception as exc:
-        logger.exception(f"Unexpected error while saving credentials: {exc}")
-        return create_response(data={"error": str(exc)}, is_error=True)
+        logger.error("Unexpected error while saving credentials (%s)", type(exc).__name__)
+        return create_response(data={"error": _sanitized_credentials_error(exc)}, is_error=True)
 
 
 class XsoarActionsModule(BaseModule):
