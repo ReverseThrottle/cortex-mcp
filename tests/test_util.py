@@ -1,6 +1,8 @@
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from pkg import util
+from pkg.openapi import openapi
 from pkg.util import get_papi_url, path_segment_error, read_file
 
 
@@ -66,3 +68,47 @@ def test_path_segment_error_accepts_a_single_segment():
     assert path_segment_error("42", "Incident id") is None
     assert path_segment_error("INC-1..2", "Incident id") is None
     assert path_segment_error(" ", "Incident id") == "Incident id is empty."
+
+
+def test_bundle_specs_uses_c_safe_loader_and_merges_safely(tmp_path, monkeypatch):
+    template = tmp_path / "openapi.yaml"
+    template.write_text("openapi: 3.0.3\ninfo:\n  title: Test\n", encoding="utf-8")
+
+    specs_dir = tmp_path / "specs"
+    specs_dir.mkdir()
+    (specs_dir / "valid.yaml").write_text(
+        "paths:\n  /ping:\n    get:\n      summary: Ping\ncomponents:\n  schemas:\n    Pong:\n      type: string\n",
+        encoding="utf-8",
+    )
+    (specs_dir / "unsafe.yaml").write_text(
+        "paths:\n  /evil: !!python/object/apply:builtins.int ['42']\n",
+        encoding="utf-8",
+    )
+
+    loaders_used = []
+    real_load = yaml.load
+
+    def spy_load(stream, Loader=None):
+        loaders_used.append(Loader)
+        return real_load(stream, Loader=Loader)
+
+    monkeypatch.setattr(openapi.yaml, "load", spy_load)
+
+    expected_loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    assert openapi._SAFE_LOADER is expected_loader
+
+    bundled = openapi.bundle_specs(template, specs_dir)
+
+    assert bundled is not None
+    assert bundled["openapi"] == "3.0.3"
+    assert bundled["paths"] == {"/ping": {"get": {"summary": "Ping"}}}
+    assert bundled["components"]["schemas"] == {"Pong": {"type": "string"}}
+    assert loaders_used == [expected_loader, expected_loader, expected_loader]
+
+    unsafe_template = tmp_path / "unsafe_template.yaml"
+    unsafe_template.write_text(
+        "openapi: 3.0.3\nevil: !!python/object/apply:builtins.int ['42']\n",
+        encoding="utf-8",
+    )
+    assert openapi.bundle_specs(unsafe_template) is None
+    assert loaders_used == [expected_loader, expected_loader, expected_loader, expected_loader]
