@@ -333,6 +333,129 @@ async def test_read_timeout_on_slow_search_stays_not_retried(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_exc"),
+    [
+        (lambda: httpx.RemoteProtocolError("server disconnected"), PAPIConnectionError),
+        (lambda: httpx.ReadError("connection reset"), PAPIConnectionError),
+        (lambda: httpx.WriteError("broken pipe"), PAPIConnectionError),
+        (lambda: httpx.WriteTimeout("write timed out"), PAPIDeadlineError),
+        (lambda: httpx.CloseError("close failed"), PAPIConnectionError),
+        (lambda: httpx.LocalProtocolError("protocol state error"), PAPIConnectionError),
+        (lambda: httpx.DecodingError("bad encoding"), PAPIConnectionError),
+        (lambda: httpx.TooManyRedirects("redirect loop"), PAPIConnectionError),
+    ],
+)
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/public_api/v1/api_keys/generate"),  # catalog write
+        ("POST", "/public_api/v1/endpoints/isolate/"),  # handwritten action
+        ("POST", "/xsoar/public/v1/entry/upload/42"),  # handwritten upload
+        ("POST", "/public_api/v1/case/update/4"),  # handwritten update
+        ("POST", "/public_api/v1/unknown/mutating_path"),  # unclassified POST
+    ],
+)
+async def test_ambiguous_transport_error_on_mutating_route_is_not_retried(
+    monkeypatch, exc_factory, expected_exc, method, path
+):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        raise exc_factory()
+
+    client = _client(handler, monkeypatch, max_retries=2)
+    with pytest.raises(expected_exc) as exc:
+        await client.request(method, path, json={"request_data": {}})
+    await client.aclose()
+
+    assert calls["n"] == 1
+    assert "may already have been applied" in str(exc.value)
+    assert "not retried" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_remote_protocol_error_on_mutating_direct_send_is_not_retried(monkeypatch):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        raise httpx.RemoteProtocolError("server disconnected after processing")
+
+    client = _client(handler, monkeypatch, max_retries=3)
+    req = client.build_request("POST", "/public_api/v1/api_keys/generate", json={"request_data": {}})
+    with pytest.raises(PAPIConnectionError) as exc:
+        await client.send(req)
+    await client.aclose()
+
+    assert calls["n"] == 1
+    assert "may already have been applied" in str(exc.value)
+    assert "not retried" in str(exc.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: httpx.ConnectError("temporary failure"),
+        lambda: httpx.ConnectTimeout("slow connect"),
+        lambda: httpx.PoolTimeout("pool exhausted"),
+        lambda: httpx.ProxyError("proxy tunnel failed"),
+    ],
+)
+async def test_pre_transmission_errors_on_mutating_route_still_retry(monkeypatch, exc_factory):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < 2:
+            raise exc_factory()
+        return httpx.Response(200, json={"ok": True})
+
+    client = _client(handler, monkeypatch, max_retries=2)
+    result = await client.request("POST", "/public_api/v1/endpoints/isolate/", json={"request_data": {}})
+    await client.aclose()
+
+    assert result == {"ok": True}
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: httpx.RemoteProtocolError("server disconnected"),
+        lambda: httpx.ReadError("connection reset"),
+        lambda: httpx.WriteError("broken pipe"),
+        lambda: httpx.WriteTimeout("write timed out"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/public_api/v1/playbooks/get"),
+        ("GET", "/public_api/v1/assets/asset-42/"),
+    ],
+)
+async def test_ambiguous_transport_errors_on_read_route_still_retry(monkeypatch, exc_factory, method, path):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise exc_factory()
+        return httpx.Response(200, json={"ok": True})
+
+    client = _client(handler, monkeypatch, max_retries=2)
+    result = await client.request(method, path)
+    await client.aclose()
+
+    assert result == {"ok": True}
+    assert calls["n"] == 3
+
+
+@pytest.mark.asyncio
 async def test_read_timeout_on_unknown_get_still_retries(monkeypatch):
     calls = {"n": 0}
 

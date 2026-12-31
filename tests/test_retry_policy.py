@@ -1,12 +1,15 @@
-"""Route classification used by the ReadTimeout retry policy (issue #46)."""
+"""Route and transport-phase classification used by PAPIClient retries (issue #46)."""
 
+import httpx2 as httpx
 import pytest
 
 from pkg.retry_policy import (
     _HANDWRITTEN_ROUTES,
+    is_pre_transmission_error,
     may_have_side_effects,
     read_timeout_is_retryable,
     route_side_effect,
+    transport_error_is_retryable,
 )
 from pkg.tool_classification import HANDWRITTEN_SIDE_EFFECTS
 from usecase.builtin_components.broker_vm import _BROKER_TOOLS
@@ -120,3 +123,65 @@ def test_path_parameter_templates_need_a_concrete_segment():
     assert route_side_effect("PUT", f"{_BASE}/public_api/appsec/v1/policies/") is None
     assert route_side_effect("PUT", f"{_BASE}/public_api/appsec/v1/policies/p-1/extra") is None
     assert route_side_effect("POST", f"{_BASE}/xsoar/public/v1/entry/upload/") is None
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        httpx.ConnectError("refused"),
+        httpx.ConnectTimeout("connect timed out"),
+        httpx.PoolTimeout("pool exhausted"),
+        httpx.ProxyError("proxy connect failed"),
+    ],
+)
+def test_pre_transmission_errors_are_retryable_on_mutating_routes(exc):
+    assert is_pre_transmission_error(exc) is True
+    assert transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/api_keys/generate") is True
+    assert transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/endpoints/isolate/") is True
+    assert transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/unknown/mutating_path") is True
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        httpx.ReadTimeout("read timed out"),
+        httpx.WriteTimeout("write timed out"),
+        httpx.ReadError("reset"),
+        httpx.WriteError("broken pipe"),
+        httpx.CloseError("close failed"),
+        httpx.RemoteProtocolError("server disconnected"),
+        httpx.LocalProtocolError("bad client state"),
+        httpx.DecodingError("bad gzip"),
+        httpx.TooManyRedirects("loop"),
+        httpx.UnsupportedProtocol("ftp"),
+        httpx.TimeoutException("generic timeout"),
+        httpx.NetworkError("generic network"),
+        httpx.ProtocolError("generic protocol"),
+        httpx.TransportError("generic transport"),
+        httpx.RequestError("generic request"),
+    ],
+)
+def test_ambiguous_or_post_send_errors_are_not_retryable_on_mutating_routes(exc):
+    assert is_pre_transmission_error(exc) is False
+    assert transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/api_keys/generate") is False
+    assert transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/endpoints/isolate/") is False
+    assert (
+        transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/brokers/dev-1/applets/wec/wef_cert/") is False
+    )
+    assert transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/unknown/mutating_path") is False
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        httpx.RemoteProtocolError("server disconnected"),
+        httpx.ReadError("reset"),
+        httpx.WriteError("broken pipe"),
+        httpx.WriteTimeout("write timed out"),
+        httpx.CloseError("close failed"),
+    ],
+)
+def test_ambiguous_transport_errors_stay_retryable_on_read_routes(exc):
+    assert transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/playbooks/get") is True
+    assert transport_error_is_retryable(exc, "GET", f"{_BASE}/public_api/v1/assets/asset-42/") is True
+    assert transport_error_is_retryable(exc, "POST", f"{_BASE}/public_api/v1/case/search") is True
