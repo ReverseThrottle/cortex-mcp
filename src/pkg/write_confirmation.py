@@ -121,7 +121,7 @@ def _modern_confirmation(responses: Any) -> bool | None:
     content = answer.content
     if not isinstance(content, dict):
         return False
-    return bool(content.get("confirm"))
+    return content.get("confirm") is True
 
 
 async def _without_elicitation(mode: str, tool_name: str, context: MiddlewareContext, call_next: CallNext):
