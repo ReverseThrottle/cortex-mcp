@@ -40,6 +40,9 @@ fix = false
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+markers = [
+    "e2e: end-to-end tests against a real or sandbox Cortex tenant (opt-in via CORTEX_MCP_E2E=1)",
+]
 
 [tool.isort]
 profile = "black"
