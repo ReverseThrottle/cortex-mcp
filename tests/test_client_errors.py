@@ -1,3 +1,5 @@
+import logging
+
 import httpx2 as httpx
 import pytest
 
@@ -139,3 +141,163 @@ async def test_none_response_raises_response_error(monkeypatch):
     with pytest.raises(PAPIResponseError, match="None response"):
         await client.request("POST", "/public_api/v1/case/search")
     await client.aclose()
+
+
+class _ErrorCapConfig:
+    def __init__(self, limit: int) -> None:
+        self.http_response_error_message_max_size = limit
+        self.max_retries = 0
+        self.cortex_timeout_s = 20.0
+        self.cortex_call_deadline_s = 1200.0
+
+
+class _CountingByteStream(httpx.AsyncByteStream):
+    def __init__(self, chunk: bytes, count: int) -> None:
+        self._chunk = chunk
+        self._count = count
+        self.chunks_read = 0
+
+    async def __aiter__(self):
+        for _ in range(self._count):
+            self.chunks_read += 1
+            yield self._chunk
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1000, 64])
+async def test_request_error_body_respects_configured_cap(monkeypatch, caplog, limit):
+    monkeypatch.setattr("pkg.client.get_config", lambda: _ErrorCapConfig(limit))
+    tail = "UPSTREAM-BODY-TAIL"
+    big_body = "A" * limit + tail + "B" * (1024 * 1024)
+    client = _client(lambda request: httpx.Response(400, text=big_body))
+    with caplog.at_level(logging.ERROR, logger="pkg.client"):
+        with pytest.raises(PAPIClientRequestError) as exc_info:
+            await client.request("POST", "/public_api/v1/case/search")
+    await client.aclose()
+    message = str(exc_info.value)
+    assert tail not in message
+    assert f"{'A' * limit}... [truncated]" in message
+    assert len(message) <= limit + 200
+    assert caplog.records
+    logged = caplog.records[-1].getMessage()
+    assert tail not in logged
+    assert len(logged) <= limit + 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["short upstream error", "A" * 64])
+async def test_request_error_body_at_or_under_cap_is_unchanged(monkeypatch, body):
+    monkeypatch.setattr("pkg.client.get_config", lambda: _ErrorCapConfig(64))
+    client = _client(lambda request: httpx.Response(400, text=body))
+    with pytest.raises(PAPIClientRequestError) as exc_info:
+        await client.request("POST", "/public_api/v1/case/search")
+    await client.aclose()
+    message = str(exc_info.value)
+    assert body in message
+    assert "truncated" not in message
+
+
+@pytest.mark.asyncio
+async def test_request_large_json_error_preserves_cortex_error_code(monkeypatch):
+    monkeypatch.setattr("pkg.client.get_config", lambda: _ErrorCapConfig(64))
+    payload = {"reply": {"err_code": 1001, "err_msg": "X" * 2048}}
+    client = _client(lambda request: httpx.Response(400, json=payload))
+    with pytest.raises(PAPIClientRequestError) as exc_info:
+        await client.request("POST", "/public_api/v1/case/search")
+    await client.aclose()
+    message = str(exc_info.value)
+    assert exc_info.value.cortex_error_code == 1001
+    assert "Cortex error code 1001" in message
+    assert "... [truncated]" in message
+    assert len(message) <= 64 + 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, -5])
+async def test_request_error_body_with_non_positive_cap_omits_body(monkeypatch, limit):
+    monkeypatch.setattr("pkg.client.get_config", lambda: _ErrorCapConfig(limit))
+    client = _client(lambda request: httpx.Response(400, text="SECRET-UPSTREAM-DETAIL"))
+    with pytest.raises(PAPIClientRequestError) as exc_info:
+        await client.request("POST", "/public_api/v1/case/search")
+    await client.aclose()
+    message = str(exc_info.value)
+    assert "SECRET-UPSTREAM-DETAIL" not in message
+    assert "... [truncated]" in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1000, 64])
+async def test_stream_error_body_respects_configured_cap(monkeypatch, caplog, limit):
+    monkeypatch.setattr("pkg.client.get_config", lambda: _ErrorCapConfig(limit))
+    tail = "UPSTREAM-BODY-TAIL"
+    big_body = "A" * limit + tail + "B" * (1024 * 1024)
+    client = _client(lambda request: httpx.Response(400, text=big_body))
+    with caplog.at_level(logging.ERROR, logger="pkg.client"):
+        with pytest.raises(PAPIClientRequestError) as exc_info:
+            await client.stream("POST", "/public_api/v1/mcp/download/")
+    await client.aclose()
+    message = str(exc_info.value)
+    assert tail not in message
+    assert f"{'A' * limit}... [truncated]" in message
+    assert len(message) <= limit + 200
+    assert caplog.records
+    logged = caplog.records[-1].getMessage()
+    assert tail not in logged
+    assert len(logged) <= limit + 200
+
+
+@pytest.mark.asyncio
+async def test_stream_error_body_stops_reading_early_across_chunks(monkeypatch):
+    monkeypatch.setattr("pkg.client.get_config", lambda: _ErrorCapConfig(64))
+    stream = _CountingByteStream(b"A" * 1024, count=1000)
+    client = _client(lambda request: httpx.Response(500, stream=stream))
+    with pytest.raises(PAPIServerError) as exc_info:
+        await client.stream("POST", "/public_api/v1/mcp/download/")
+    await client.aclose()
+    message = str(exc_info.value)
+    assert stream.chunks_read == 1
+    assert f"{'A' * 64}... [truncated]" in message
+    assert len(message) <= 64 + 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (401, PAPIAuthenticationError),
+        (403, PAPIAuthenticationError),
+        (400, PAPIClientRequestError),
+        (500, PAPIServerError),
+        (302, PAPIResponseError),
+    ],
+)
+async def test_request_error_body_bounded_across_status_classes(monkeypatch, status, expected):
+    monkeypatch.setattr("pkg.client.get_config", lambda: _ErrorCapConfig(64))
+    tail = "UPSTREAM-BODY-TAIL"
+    big_body = "A" * 64 + tail + "B" * 4096
+    client = _client(lambda request: httpx.Response(status, text=big_body))
+    with pytest.raises(expected) as exc_info:
+        await client.request("POST", "/public_api/v1/case/search")
+    await client.aclose()
+    message = str(exc_info.value)
+    assert tail not in message
+    assert f"{'A' * 64}... [truncated]" in message
+    assert len(message) <= 64 + 200
+
+
+@pytest.mark.asyncio
+async def test_request_error_bounds_oversized_string_cortex_error_code(monkeypatch, caplog):
+    monkeypatch.setattr("pkg.client.get_config", lambda: _ErrorCapConfig(64))
+    tail = "CODE-TAIL-SECRET"
+    payload = {"reply": {"err_code": "E" * 64 + tail + "Z" * 2048}}
+    client = _client(lambda request: httpx.Response(400, json=payload))
+    with caplog.at_level(logging.ERROR, logger="pkg.client"):
+        with pytest.raises(PAPIClientRequestError) as exc_info:
+            await client.request("POST", "/public_api/v1/case/search")
+    await client.aclose()
+    message = str(exc_info.value)
+    assert tail not in message
+    assert f"Cortex error code {'E' * 64}... [truncated]" in message
+    assert len(message) <= (64 * 2) + 250
+    assert caplog.records
+    assert tail not in caplog.records[-1].getMessage()
