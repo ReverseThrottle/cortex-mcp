@@ -6,6 +6,7 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 
 logger = logging.getLogger(__name__)
+_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
 def deep_merge(source: dict[str, Any], destination: dict[str, Any]) -> dict[str, Any]:
@@ -58,7 +59,7 @@ def bundle_specs(template_file: Path, *specs_dirs: Path) -> dict[str, Any] | Non
         # 1. Load the main template
         logger.debug(f"Loading main template from '{template_file}'...")
         with open(template_file) as f:
-            main_spec = yaml.safe_load(f)
+            main_spec = yaml.load(f, Loader=_SAFE_LOADER)
 
         # Ensure top-level keys exist
         main_spec.setdefault("paths", {})
@@ -79,7 +80,7 @@ def bundle_specs(template_file: Path, *specs_dirs: Path) -> dict[str, Any] | Non
 
                         try:
                             with open(file_path) as f:
-                                spec_to_merge = yaml.safe_load(f)
+                                spec_to_merge = yaml.load(f, Loader=_SAFE_LOADER)
 
                             # Merge the contents into the main spec
                             main_spec = deep_merge(spec_to_merge, main_spec)
