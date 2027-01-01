@@ -22,7 +22,8 @@ from typing import Any
 import pytest
 from fastmcp import FastMCP
 
-from config.config import reload_config
+from config.config import Settings, reload_config
+from pkg.startup_checks import check_tool_controls
 from pkg.tool_classification import (
     HANDWRITTEN_SIDE_EFFECTS,
     SIDE_EFFECT_EXTENSION,
@@ -35,8 +36,7 @@ from pkg.tool_classification import (
     write_tool_enabled,
 )
 from pkg.util import bundle_openapi_from_folders
-from usecase.builtin_components.broker_vm import BrokerVmModule
-from usecase.builtin_components.xsoar_actions import XsoarActionsModule
+from usecase.module_util import discover_and_register_modules
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 
@@ -48,6 +48,12 @@ _UPSTREAM_CALL_METHODS: frozenset[str] = frozenset({"send_request", "request", "
 _AWAITED_HTTP_METHODS: frozenset[str] = frozenset({"get", "post", "put", "patch", "delete"})
 
 _BROAD_OR_PAPI_EXC_NAMES: frozenset[str] = frozenset({"Exception", "BaseException", "_PAPI_ERRORS"})
+_TAINT_PASSTHROUGH_BUILTINS: frozenset[str] = frozenset(
+    {"dict", "list", "tuple", "set", "str", "repr", "ascii", "format"}
+)
+_TAINT_PASSTHROUGH_METHODS: frozenset[str] = frozenset({"get", "copy", "items", "values", "pop", "setdefault", "json"})
+_TAINT_PASSTHROUGH_ATTRS: frozenset[str] = frozenset({"text", "content", "body", "data"})
+_LOGGER_LOG_METHODS: frozenset[str] = frozenset({"debug", "info", "warning", "warn", "error", "critical", "exception"})
 
 _FLAG_ENV_VARS: tuple[str, ...] = (
     "MCP_WRITE_TOOLS_ENABLED",
@@ -251,13 +257,46 @@ def _expr_exposes_vars_or_calls(expr: ast.expr, tainted_vars: set[str], call_mat
         return any(_expr_exposes_vars_or_calls(elt, tainted_vars, call_matcher) for elt in expr.elts)
     if isinstance(expr, ast.Subscript):
         return _expr_exposes_vars_or_calls(expr.value, tainted_vars, call_matcher)
+    if isinstance(expr, ast.IfExp):
+        return _expr_exposes_vars_or_calls(expr.body, tainted_vars, call_matcher) or _expr_exposes_vars_or_calls(
+            expr.orelse, tainted_vars, call_matcher
+        )
+    if isinstance(expr, ast.BoolOp):
+        return any(_expr_exposes_vars_or_calls(v, tainted_vars, call_matcher) for v in expr.values)
+    if isinstance(expr, ast.BinOp):
+        return _expr_exposes_vars_or_calls(expr.left, tainted_vars, call_matcher) or _expr_exposes_vars_or_calls(
+            expr.right, tainted_vars, call_matcher
+        )
+    if isinstance(expr, ast.JoinedStr):
+        return any(_expr_exposes_vars_or_calls(v, tainted_vars, call_matcher) for v in expr.values)
+    if isinstance(expr, ast.FormattedValue):
+        return _expr_exposes_vars_or_calls(expr.value, tainted_vars, call_matcher)
+    if isinstance(expr, ast.NamedExpr):
+        return _expr_exposes_vars_or_calls(expr.value, tainted_vars, call_matcher)
+    if isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        return _expr_exposes_vars_or_calls(expr.elt, tainted_vars, call_matcher) or any(
+            _expr_exposes_vars_or_calls(gen.iter, tainted_vars, call_matcher) for gen in expr.generators
+        )
+    if isinstance(expr, ast.DictComp):
+        return (
+            _expr_exposes_vars_or_calls(expr.key, tainted_vars, call_matcher)
+            or _expr_exposes_vars_or_calls(expr.value, tainted_vars, call_matcher)
+            or any(_expr_exposes_vars_or_calls(gen.iter, tainted_vars, call_matcher) for gen in expr.generators)
+        )
+    if isinstance(expr, ast.Attribute) and expr.attr in _TAINT_PASSTHROUGH_ATTRS:
+        return _expr_exposes_vars_or_calls(expr.value, tainted_vars, call_matcher)
     if isinstance(expr, ast.Call):
-        if isinstance(expr.func, ast.Name) and expr.func.id == "dict":
+        if isinstance(expr.func, ast.Name) and expr.func.id in _TAINT_PASSTHROUGH_BUILTINS:
             return any(_expr_exposes_vars_or_calls(a, tainted_vars, call_matcher) for a in expr.args) or any(
                 _expr_exposes_vars_or_calls(kw.value, tainted_vars, call_matcher) for kw in expr.keywords
             )
-        if isinstance(expr.func, ast.Attribute) and expr.func.attr in {"get", "copy", "items", "values"}:
-            return _expr_exposes_vars_or_calls(expr.func.value, tainted_vars, call_matcher)
+        if isinstance(expr.func, ast.Attribute):
+            if expr.func.attr in _TAINT_PASSTHROUGH_METHODS:
+                return _expr_exposes_vars_or_calls(expr.func.value, tainted_vars, call_matcher)
+            if expr.func.attr == "dumps":
+                return any(_expr_exposes_vars_or_calls(a, tainted_vars, call_matcher) for a in expr.args) or any(
+                    _expr_exposes_vars_or_calls(kw.value, tainted_vars, call_matcher) for kw in expr.keywords
+                )
     if isinstance(expr, ast.Starred):
         return _expr_exposes_vars_or_calls(expr.value, tainted_vars, call_matcher)
     return False
@@ -316,39 +355,90 @@ def _catches_broad_or_papi(exc_type: ast.expr | None) -> bool:
     return False
 
 
-def _raw_exc_stringification_nodes(root: ast.AST, exc_name: str) -> list[tuple[int, str]]:
-    """Find ``str(exc)``, ``repr(exc)``, or ``f"...{exc}..."`` expressions under *root*."""
+def _collect_exc_aliases(root: ast.AST, exc_name: str) -> set[str]:
+    """Fixed-point collection of local aliases referring to a caught exception variable."""
+    aliases: set[str] = {exc_name}
+    assignments: list[tuple[set[str], ast.expr]] = []
+    for node in ast.walk(root):
+        if isinstance(node, ast.Assign):
+            targets: set[str] = set()
+            for t in node.targets:
+                targets.update(_assign_target_names(t))
+            if targets:
+                assignments.append((targets, node.value))
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = _assign_target_names(node.target)
+            if targets:
+                assignments.append((targets, node.value))
+        elif isinstance(node, ast.NamedExpr):
+            assignments.append(({node.target.id}, node.value))
+
+    changed = True
+    while changed:
+        changed = False
+        for targets, rhs in assignments:
+            if isinstance(rhs, ast.Name) and rhs.id in aliases:
+                before = len(aliases)
+                aliases.update(targets)
+                if len(aliases) > before:
+                    changed = True
+    return aliases
+
+
+def _raw_exc_stringification_nodes(
+    root: ast.AST, exc_name: str, *, include_logger_exception: bool = False
+) -> list[tuple[int, str]]:
+    """Find ``str(exc)``, ``repr(exc)``, ``ascii(exc)``, ``format(exc)``, ``exc.args``,
+    ``f"...{exc}..."``, ``.format(exc)``, ``% exc``, or raw logger exposure under *root*."""
+    exc_names = _collect_exc_aliases(root, exc_name)
     hits: list[tuple[int, str]] = []
     for node in ast.walk(root):
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id in {"str", "repr"}
-            and len(node.args) == 1
+            and node.func.id in {"str", "repr", "ascii", "format"}
+            and len(node.args) >= 1
             and isinstance(node.args[0], ast.Name)
-            and node.args[0].id == exc_name
+            and node.args[0].id in exc_names
         ):
-            hits.append((node.lineno, f"{node.func.id}({exc_name})"))
+            hits.append((node.lineno, f"{node.func.id}({node.args[0].id})"))
+        elif isinstance(node, ast.Attribute) and node.attr == "args":
+            if isinstance(node.value, ast.Name) and node.value.id in exc_names:
+                hits.append((node.lineno, f"{node.value.id}.args"))
         elif isinstance(node, ast.FormattedValue):
             val = node.value
-            if isinstance(val, ast.Name) and val.id == exc_name:
-                hits.append((node.lineno, f"f-string {{{exc_name}}}"))
+            if isinstance(val, ast.Name) and val.id in exc_names:
+                hits.append((node.lineno, f"f-string {{{val.id}}}"))
         elif (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "format"
             and (
-                any(isinstance(a, ast.Name) and a.id == exc_name for a in node.args)
-                or any(isinstance(kw.value, ast.Name) and kw.value.id == exc_name for kw in node.keywords)
+                any(isinstance(a, ast.Name) and a.id in exc_names for a in node.args)
+                or any(isinstance(kw.value, ast.Name) and kw.value.id in exc_names for kw in node.keywords)
             )
         ):
             hits.append((node.lineno, f".format({exc_name})"))
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
             right = node.right
-            if (isinstance(right, ast.Name) and right.id == exc_name) or (
-                isinstance(right, ast.Tuple) and any(isinstance(e, ast.Name) and e.id == exc_name for e in right.elts)
+            if (isinstance(right, ast.Name) and right.id in exc_names) or (
+                isinstance(right, ast.Tuple) and any(isinstance(e, ast.Name) and e.id in exc_names for e in right.elts)
             ):
                 hits.append((node.lineno, f"% {exc_name}"))
+        elif (
+            include_logger_exception
+            and isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _LOGGER_LOG_METHODS
+            and isinstance(node.func.value, ast.Name)
+            and "log" in node.func.value.id.lower()
+        ):
+            if node.func.attr == "exception":
+                hits.append((node.lineno, f"{node.func.value.id}.exception(...)"))
+            elif any(isinstance(a, ast.Name) and a.id in exc_names for a in node.args) or any(
+                isinstance(kw.value, ast.Name) and kw.value.id in exc_names for kw in node.keywords
+            ):
+                hits.append((node.lineno, f"{node.func.value.id}.{node.func.attr}({exc_name})"))
     return hits
 
 
@@ -369,11 +459,23 @@ def audit_handwritten_response_redaction(
     fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
     *,
     filename: str = "<synthetic>",
+    _visited: set[str] | None = None,
+    _call_chain: str | None = None,
 ) -> list[str]:
     """Audit a handwritten credential/secret tool AST for unredacted responses or errors.
 
+    Also follows same-module helpers directly invoked by the tool (e.g., shared
+    upload/request wrappers or error formatters) so indirection cannot bypass
+    response-redaction or error-sanitization checks.
+
     Returns a list of human-readable violation strings (empty when clean).
     """
+    visited = _visited if _visited is not None else set()
+    if fn_node.name in visited:
+        return []
+    visited.add(fn_node.name)
+
+    label = _call_chain or fn_node.name
     violations: list[str] = []
     upstream_vars = _collect_tainted_vars(fn_node, _is_upstream_call)
     login_vars = _collect_tainted_vars(fn_node, _is_login_call)
@@ -384,7 +486,7 @@ def audit_handwritten_response_redaction(
             data_arg = _create_response_data_arg(node)
             if data_arg is not None and _expr_exposes_vars_or_calls(data_arg, upstream_vars, _is_upstream_call):
                 violations.append(
-                    f"{filename}:{node.lineno} ({fn_node.name}): raw upstream data passed to "
+                    f"{filename}:{node.lineno} ({label}): raw upstream data passed to "
                     f"create_response(data={ast.unparse(data_arg)})"
                 )
 
@@ -396,11 +498,11 @@ def audit_handwritten_response_redaction(
             and _expr_exposes_vars_or_calls(node.value, login_vars, _is_login_call)
         ):
             violations.append(
-                f"{filename}:{node.lineno} ({fn_node.name}): raw .login() token returned via "
+                f"{filename}:{node.lineno} ({label}): raw .login() token returned via "
                 f"return {ast.unparse(node.value)}"
             )
 
-    # 3. Raw str(exc) / repr(exc) / f"{exc}" on error paths (and same-module helpers).
+    # 3. Raw str(exc) / repr(exc) / f"{exc}" / logger.exception on error paths (and same-module helpers).
     mod_funcs = _module_functions(tree)
     try_types = _try_node_types()
     for node in ast.walk(fn_node):
@@ -409,27 +511,40 @@ def audit_handwritten_response_redaction(
         try_body_has_upstream = any(_is_upstream_call(sub) for stmt in node.body for sub in ast.walk(stmt))
         for handler in node.handlers:
             exc_name = handler.name
-            if not exc_name:
-                continue
             broad_or_papi = _catches_broad_or_papi(handler.type)
 
+            if not exc_name:
+                if try_body_has_upstream or broad_or_papi:
+                    for sub in ast.walk(handler):
+                        if (
+                            isinstance(sub, ast.Call)
+                            and isinstance(sub.func, ast.Attribute)
+                            and sub.func.attr == "exception"
+                            and isinstance(sub.func.value, ast.Name)
+                            and "log" in sub.func.value.id.lower()
+                        ):
+                            violations.append(
+                                f"{filename}:{sub.lineno} ({label}): raw exception exposure "
+                                f"{sub.func.value.id}.exception(...) on error path"
+                            )
+                continue
+
             if try_body_has_upstream or broad_or_papi:
-                for lineno, pattern in _raw_exc_stringification_nodes(handler, exc_name):
-                    violations.append(
-                        f"{filename}:{lineno} ({fn_node.name}): raw exception exposure {pattern} on error path"
-                    )
+                for lineno, pattern in _raw_exc_stringification_nodes(handler, exc_name, include_logger_exception=True):
+                    violations.append(f"{filename}:{lineno} ({label}): raw exception exposure {pattern} on error path")
             else:
                 # Even on narrow non-upstream handlers, never pass raw str(exc) directly into create_response.
                 for sub in ast.walk(handler):
                     if isinstance(sub, ast.Call) and _is_create_response_call(sub):
                         for lineno, pattern in _raw_exc_stringification_nodes(sub, exc_name):
                             violations.append(
-                                f"{filename}:{lineno} ({fn_node.name}): raw exception exposure {pattern} "
+                                f"{filename}:{lineno} ({label}): raw exception exposure {pattern} "
                                 "in create_response()"
                             )
 
             # Inspect same-module error helpers invoked with the caught exception (e.g., _sanitized_credentials_error).
             if try_body_has_upstream or broad_or_papi:
+                exc_aliases = _collect_exc_aliases(handler, exc_name)
                 for sub in ast.walk(handler):
                     if not (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)):
                         continue
@@ -438,20 +553,35 @@ def audit_handwritten_response_redaction(
                         continue
                     helper_params = [a.arg for a in (*helper.args.posonlyargs, *helper.args.args)]
                     for idx, arg in enumerate(sub.args):
-                        if isinstance(arg, ast.Name) and arg.id == exc_name and idx < len(helper_params):
+                        if isinstance(arg, ast.Name) and arg.id in exc_aliases and idx < len(helper_params):
                             param_name = helper_params[idx]
                             for lineno, pattern in _raw_exc_stringification_nodes(helper, param_name):
                                 violations.append(
-                                    f"{filename}:{lineno} ({fn_node.name} -> {helper.name}): "
+                                    f"{filename}:{lineno} ({label} -> {helper.name}): "
                                     f"raw exception exposure {pattern} inside error helper"
                                 )
                     for kw in sub.keywords:
-                        if kw.arg and isinstance(kw.value, ast.Name) and kw.value.id == exc_name:
+                        if kw.arg and isinstance(kw.value, ast.Name) and kw.value.id in exc_aliases:
                             for lineno, pattern in _raw_exc_stringification_nodes(helper, kw.arg):
                                 violations.append(
-                                    f"{filename}:{lineno} ({fn_node.name} -> {helper.name}): "
+                                    f"{filename}:{lineno} ({label} -> {helper.name}): "
                                     f"raw exception exposure {pattern} inside error helper"
                                 )
+
+    # 4. Follow same-module helper functions directly called by this tool (e.g., _post_multipart).
+    for node in ast.walk(fn_node):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            helper = mod_funcs.get(node.func.id)
+            if helper is not None and helper.name not in visited:
+                violations.extend(
+                    audit_handwritten_response_redaction(
+                        tree,
+                        helper,
+                        filename=filename,
+                        _visited=visited,
+                        _call_chain=f"{label} -> {helper.name}",
+                    )
+                )
 
     return violations
 
@@ -574,6 +704,36 @@ async def put_settings_credentials(ctx, credential_fields):
     return create_response(data=raw["reply"])
 """,
         ),
+        (
+            "ternary_and_boolop_upstream_var",
+            """
+async def put_settings_credentials(ctx, credential_fields):
+    fetcher = await get_fetcher(ctx)
+    raw = await fetcher.send_request("/xsoar/public/v1/settings/credentials", method="PUT")
+    return create_response(data=raw or {"message": "empty"})
+""",
+        ),
+        (
+            "merged_dict_and_fstring_upstream_var",
+            """
+async def put_settings_credentials(ctx, credential_fields):
+    fetcher = await get_fetcher(ctx)
+    raw = await fetcher.send_request("/xsoar/public/v1/settings/credentials", method="PUT")
+    return create_response(data={"summary": f"saved {raw}"})
+""",
+        ),
+        (
+            "delegated_same_module_helper",
+            """
+async def _post_multipart(ctx, path, files, label):
+    fetcher = await get_fetcher(ctx)
+    response_data = await fetcher.send_request(path, method="POST", files=files)
+    return create_response(data=response_data)
+
+async def put_settings_credentials(ctx, credential_fields):
+    return await _post_multipart(ctx, "/xsoar/public/v1/settings/credentials", {}, "credentials")
+""",
+        ),
     ],
 )
 def test_synthetic_ast_negative_catches_raw_upstream_create_response(label: str, snippet: str):
@@ -651,6 +811,32 @@ async def put_settings_credentials(ctx, credential_fields):
         return create_response(data={"error": _leaky_helper(exc)}, is_error=True)
 """,
         ),
+        (
+            "aliased_str_exc_and_args",
+            """
+async def put_settings_credentials(ctx, credential_fields):
+    try:
+        fetcher = await get_fetcher(ctx)
+        await fetcher.send_request("/xsoar/public/v1/settings/credentials", method="PUT", data=credential_fields)
+        return create_response(data={"message": "ok"})
+    except _PAPI_ERRORS as exc:
+        err = exc
+        return create_response(data={"error": str(err), "args": err.args}, is_error=True)
+""",
+        ),
+        (
+            "logger_exception_without_fstring",
+            """
+async def put_settings_credentials(ctx, credential_fields):
+    try:
+        fetcher = await get_fetcher(ctx)
+        await fetcher.send_request("/xsoar/public/v1/settings/credentials", method="PUT", data=credential_fields)
+        return create_response(data={"message": "ok"})
+    except _PAPI_ERRORS as exc:
+        logger.exception("PAPI error while saving credentials")
+        return create_response(data={"error": "failed"}, is_error=True)
+""",
+        ),
     ],
 )
 def test_synthetic_ast_negative_catches_raw_str_exc(label: str, snippet: str):
@@ -723,11 +909,13 @@ def _discover_openapi_secret_surface_ops(spec: dict[str, Any]) -> dict[str, dict
                 continue
             kind = operation.get(SIDE_EFFECT_EXTENSION)
             summary = operation.get("summary") or ""
+            description = operation.get("description") or ""
             if (
                 kind == "secret"
                 or _OPENAPI_SECRET_SURFACE_RE.search(op_id)
                 or _OPENAPI_SECRET_SURFACE_RE.search(path)
                 or _OPENAPI_SECRET_SURFACE_RE.search(summary)
+                or _OPENAPI_SECRET_SURFACE_RE.search(description)
             ):
                 discovered[op_id] = operation
     return discovered
@@ -811,25 +999,45 @@ def test_openapi_secret_surface_flag_gating_matrix(flag_env):
         flag_env(MCP_WRITE_TOOLS_ENABLED="true", MCP_SECRET_TOOLS_ENABLED="true", MCP_TOOLS_DENY=op_id)
         assert catalog_tool_enabled(kind, op_id) is False, f"MCP_TOOLS_DENY failed to block {op_id}"
 
+    # Startup check_tool_controls mirrors the exact allow/deny policy (batched to avoid repeated YAML parses).
+    openapi_write_ops = sorted(op_id for op_id, kind in OPENAPI_SECRET_SURFACE_MATRIX.items() if kind == "write")
+    openapi_non_write_ops = sorted(op_id for op_id, kind in OPENAPI_SECRET_SURFACE_MATRIX.items() if kind != "write")
+    flag_env(
+        MCP_TOOLS_ALLOW=",".join(openapi_write_ops),
+        MCP_TOOLS_DENY=",".join(sorted(OPENAPI_SECRET_SURFACE_MATRIX)),
+    )
+    check_tool_controls(Settings(_env_file=None))
+
+    flag_env(MCP_TOOLS_ALLOW=",".join(openapi_non_write_ops))
+    with pytest.raises(ValueError) as raised:
+        check_tool_controls(Settings(_env_file=None))
+    error_text = str(raised.value)
+    for op_id in openapi_non_write_ops:
+        assert op_id in error_text, f"check_tool_controls did not reject MCP_TOOLS_ALLOW for {op_id}"
+
 
 def test_handwritten_secret_surface_flag_gating_matrix(flag_env):
-    """Fast unit verification of write_tool_enabled across every handwritten secret-surface tool."""
-    for write_on, secret_on, expected in (
-        (False, False, False),
-        (False, True, False),
-        (True, False, True),
-        (True, True, True),
-    ):
+    """Fast unit verification of write_tool_enabled and check_tool_controls across handwritten secret-surface tools."""
+    base_matrix: tuple[tuple[bool, bool, dict[SideEffect, bool]], ...] = (
+        (False, False, {"read": True, "write": False, "secret": False}),
+        (False, True, {"read": True, "write": False, "secret": False}),
+        (True, False, {"read": True, "write": True, "secret": False}),
+        (True, True, {"read": True, "write": True, "secret": True}),
+    )
+    for write_on, secret_on, expected_by_kind in base_matrix:
         flag_env(
             MCP_WRITE_TOOLS_ENABLED="true" if write_on else "false",
             MCP_SECRET_TOOLS_ENABLED="true" if secret_on else "false",
         )
-        for name in sorted(HANDWRITTEN_SECRET_SURFACE_MATRIX):
-            assert write_tool_enabled(name) is expected, f"{name} with write={write_on}, secret={secret_on}"
+        for name, kind in sorted(HANDWRITTEN_SECRET_SURFACE_MATRIX.items()):
+            assert (
+                write_tool_enabled(name) is expected_by_kind[kind]
+            ), f"{name} ({kind}) with write={write_on}, secret={secret_on}"
 
-    for name in sorted(HANDWRITTEN_SECRET_SURFACE_MATRIX):
-        flag_env(MCP_WRITE_TOOLS_ENABLED="false", MCP_SECRET_TOOLS_ENABLED="false", MCP_TOOLS_ALLOW=name)
-        assert write_tool_enabled(name) is True, f"MCP_TOOLS_ALLOW failed to enable {name}"
+    for name, kind in sorted(HANDWRITTEN_SECRET_SURFACE_MATRIX.items()):
+        if kind == "write":
+            flag_env(MCP_WRITE_TOOLS_ENABLED="false", MCP_SECRET_TOOLS_ENABLED="false", MCP_TOOLS_ALLOW=name)
+            assert write_tool_enabled(name) is True, f"MCP_TOOLS_ALLOW failed to enable {name}"
 
         flag_env(MCP_WRITE_TOOLS_ENABLED="true", MCP_SECRET_TOOLS_ENABLED="true", MCP_TOOLS_DENY=name)
         assert write_tool_enabled(name) is False, f"MCP_TOOLS_DENY failed to block {name}"
@@ -842,16 +1050,29 @@ def test_handwritten_secret_surface_flag_gating_matrix(flag_env):
         )
         assert write_tool_enabled(name) is False, f"MCP_TOOLS_DENY failed to beat allow on {name}"
 
+    hw_write_ops = sorted(name for name, kind in HANDWRITTEN_SECRET_SURFACE_MATRIX.items() if kind == "write")
+    hw_non_write_ops = sorted(name for name, kind in HANDWRITTEN_SECRET_SURFACE_MATRIX.items() if kind != "write")
+    flag_env(
+        MCP_TOOLS_ALLOW=",".join(hw_write_ops),
+        MCP_TOOLS_DENY=",".join(sorted(HANDWRITTEN_SECRET_SURFACE_MATRIX)),
+    )
+    check_tool_controls(Settings(_env_file=None))
+    if hw_non_write_ops:
+        flag_env(MCP_TOOLS_ALLOW=",".join(hw_non_write_ops))
+        with pytest.raises(ValueError) as raised:
+            check_tool_controls(Settings(_env_file=None))
+        for name in hw_non_write_ops:
+            assert name in str(raised.value)
+
 
 @pytest.mark.asyncio
 async def test_handwritten_secret_surface_modules_enforce_flag_gating(flag_env):
-    """Verify XsoarActionsModule and BrokerVmModule gate every handwritten secret-surface tool."""
+    """Verify all handwritten modules enforce flag gating on every handwritten secret-surface tool."""
     expected_tools = set(HANDWRITTEN_SECRET_SURFACE_MATRIX)
 
     async def registered_names() -> set[str]:
         server = FastMCP("secret-surface-guard")
-        XsoarActionsModule(server).register_tools()
-        BrokerVmModule(server).register_tools()
+        discover_and_register_modules(server)
         return {tool.name for tool in await server.list_tools()}
 
     flag_env(MCP_WRITE_TOOLS_ENABLED="false", MCP_SECRET_TOOLS_ENABLED="false")
